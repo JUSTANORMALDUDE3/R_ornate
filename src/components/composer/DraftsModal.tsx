@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Edit3, FileText, Send, Trash2, X } from 'lucide-react';
 import { backdropVariants, getModalVariants } from '../../animations';
 import { useToast } from '../../hooks/useToast';
-import { forumRepository } from '../../services/localApiRepository';
+import { forumRepository } from '../../services/repository';
 import type { Post } from '../../types/forum';
 import { formatRelativeTime } from '../../utils/time';
 import { ConfirmDialog } from '../common/ConfirmDialog';

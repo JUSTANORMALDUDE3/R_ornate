@@ -30,15 +30,19 @@ import { DraftsModal } from '../components/composer/DraftsModal';
 import { useForumMeta } from '../hooks/useForumMeta';
 import { useToast } from '../hooks/useToast';
 import { ApiError } from '../services/apiClient';
-import { forumRepository } from '../services/localApiRepository';
-import type { Post } from '../types/forum';
+import { forumRepository } from '../services/repository';
+import type { MediaAttachment, Post } from '../types/forum';
 
 const MAX_TITLE = 180;
 const MAX_CONTENT = 10000;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 
-interface VideoPreview {
+interface VideoAttachmentState {
+  id?: string;
   name: string;
-  objectUrl: string;
+  url: string;
+  isLocalOnly: boolean;
 }
 
 export function CreatePostPage() {
@@ -74,8 +78,10 @@ export function CreatePostPage() {
   const [linkInput, setLinkInput] = useState('');
   const [linkError, setLinkError] = useState('');
 
-  const [videoPreview, setVideoPreview] = useState<VideoPreview | null>(null);
+  const [videoAttachment, setVideoAttachment] = useState<VideoAttachmentState | null>(null);
+  const [uploadedMedia, setUploadedMedia] = useState<MediaAttachment[]>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [previewMode, setPreviewMode] = useState(false);
 
   const [draftsOpen, setDraftsOpen] = useState(false);
@@ -102,15 +108,21 @@ export function CreatePostPage() {
         tags,
         imageUrl: imageUrl.trim(),
         linkUrl: linkUrl.trim(),
+        mediaIds: uploadedMedia.map((m) => m.id),
       }),
-    [title, content, categoryId, tags, imageUrl, linkUrl]
+    [title, content, categoryId, tags, imageUrl, linkUrl, uploadedMedia]
   );
 
   const hasUnsavedChanges = useMemo(() => {
     if (loadingPost) return false;
     if (!initialSnapshot) {
       return Boolean(
-        title.trim() || content.trim() || tags.length > 0 || imageUrl.trim() || linkUrl.trim()
+        title.trim() ||
+          content.trim() ||
+          tags.length > 0 ||
+          imageUrl.trim() ||
+          linkUrl.trim() ||
+          uploadedMedia.length > 0
       );
     }
     return currentSnapshot !== initialSnapshot;
@@ -147,6 +159,7 @@ export function CreatePostPage() {
           tags: [],
           imageUrl: '',
           linkUrl: '',
+          mediaIds: [],
         })
       );
       return;
@@ -158,12 +171,20 @@ export function CreatePostPage() {
       .getPost(id)
       .then((post) => {
         if (!active) return;
+        const postMedia = post.media || [];
+        const existingVideo = postMedia.find((m) => m.mediaKind === 'video');
         setTitle(post.title);
         setContent(post.content);
         setCategoryId(post.category.id);
         setTags(post.tags);
         setImageUrl(post.imageUrl || '');
         setLinkUrl(post.linkUrl || '');
+        setUploadedMedia(postMedia);
+        setVideoAttachment(
+          existingVideo
+            ? { id: existingVideo.id, name: existingVideo.fileName, url: existingVideo.url, isLocalOnly: false }
+            : null
+        );
         setInitialSnapshot(
           JSON.stringify({
             title: post.title.trim(),
@@ -172,6 +193,7 @@ export function CreatePostPage() {
             tags: post.tags,
             imageUrl: (post.imageUrl || '').trim(),
             linkUrl: (post.linkUrl || '').trim(),
+            mediaIds: postMedia.map((m) => m.id),
           })
         );
       })
@@ -214,14 +236,14 @@ export function CreatePostPage() {
     el.style.height = `${Math.max(220, el.scrollHeight)}px`;
   }, [content, previewMode]);
 
-  // Revoke object URL on cleanup
+  // Revoke object URL on cleanup if local-only fallback preview was used
   useEffect(() => {
     return () => {
-      if (videoPreview) {
-        URL.revokeObjectURL(videoPreview.objectUrl);
+      if (videoAttachment?.isLocalOnly) {
+        URL.revokeObjectURL(videoAttachment.url);
       }
     };
-  }, [videoPreview]);
+  }, [videoAttachment]);
 
   const selectedCategory = categories.find((c) => c.id === categoryId) || null;
   const canPublish = Boolean(categoryId && title.trim().length >= 3 && !uploadingImage && !submitting);
@@ -263,28 +285,71 @@ export function CreatePostPage() {
     setFormError('');
 
     if (file.type.startsWith('video/')) {
-      if (videoPreview) {
-        URL.revokeObjectURL(videoPreview.objectUrl);
+      if (file.size > MAX_VIDEO_BYTES) {
+        setFormError('Video size must be 25 MB or smaller.');
+        return;
       }
-      setVideoPreview({
+
+      if (forumRepository.uploadMedia) {
+        setUploadingImage(true);
+        setUploadProgress(0);
+        try {
+          const media = await forumRepository.uploadMedia(file, (pct) => setUploadProgress(pct));
+          if (videoAttachment?.isLocalOnly) {
+            URL.revokeObjectURL(videoAttachment.url);
+          }
+          setVideoAttachment({ id: media.id, name: media.fileName, url: media.url, isLocalOnly: false });
+          setUploadedMedia((prev) => [...prev.filter((m) => m.mediaKind !== 'video'), media]);
+          showToast('Video uploaded to R/ornate Drive storage.', 'success');
+        } catch (err) {
+          setFormError((err as Error).message || 'Could not upload video.');
+        } finally {
+          setUploadingImage(false);
+          setUploadProgress(null);
+        }
+        return;
+      }
+
+      if (videoAttachment?.isLocalOnly) {
+        URL.revokeObjectURL(videoAttachment.url);
+      }
+      setVideoAttachment({
         name: file.name,
-        objectUrl: URL.createObjectURL(file),
+        url: URL.createObjectURL(file),
+        isLocalOnly: true,
       });
-      showToast('Video loaded for local preview only (video files are not uploaded to the server yet).', 'info');
+      showToast('Video loaded for local preview only.', 'info');
       return;
     }
 
     if (!file.type.startsWith('image/')) {
-      setFormError('Please select a PNG, JPEG, WEBP, GIF image or a video file.');
+      setFormError('Please select a PNG, JPEG, WEBP, GIF image or an MP4/WebM/MOV video.');
       return;
     }
 
-    if (file.size > 3 * 1024 * 1024) {
-      setFormError('Image size must be under 3 MB.');
+    if (file.size > MAX_IMAGE_BYTES) {
+      setFormError('Image size must be 4 MB or smaller.');
       return;
     }
 
     setUploadingImage(true);
+    setUploadProgress(0);
+
+    if (forumRepository.uploadMedia) {
+      try {
+        const media = await forumRepository.uploadMedia(file, (pct) => setUploadProgress(pct));
+        setImageUrl(media.url);
+        setUploadedMedia((prev) => [...prev.filter((m) => m.mediaKind !== 'image'), media]);
+        showToast('Image uploaded.', 'success');
+      } catch (err) {
+        setFormError((err as Error).message || 'Could not upload image.');
+      } finally {
+        setUploadingImage(false);
+        setUploadProgress(null);
+      }
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = async () => {
       try {
@@ -295,6 +360,7 @@ export function CreatePostPage() {
         setFormError((err as Error).message || 'Could not upload image.');
       } finally {
         setUploadingImage(false);
+        setUploadProgress(null);
       }
     };
     reader.readAsDataURL(file);
@@ -348,6 +414,7 @@ export function CreatePostPage() {
         tags,
         imageUrl: imageUrl.trim() ? imageUrl.trim() : null,
         linkUrl: linkUrl.trim() ? linkUrl.trim() : null,
+        mediaAttachmentIds: uploadedMedia.map((m) => m.id),
         isDraft,
       };
 
@@ -383,6 +450,8 @@ export function CreatePostPage() {
   }
 
   function loadDraftIntoComposer(draft: Post) {
+    const draftMedia = draft.media || [];
+    const draftVideo = draftMedia.find((m) => m.mediaKind === 'video');
     setActivePostId(draft.id);
     setTitle(draft.title);
     setContent(draft.content);
@@ -390,6 +459,12 @@ export function CreatePostPage() {
     setTags(draft.tags);
     setImageUrl(draft.imageUrl || '');
     setLinkUrl(draft.linkUrl || '');
+    setUploadedMedia(draftMedia);
+    setVideoAttachment(
+      draftVideo
+        ? { id: draftVideo.id, name: draftVideo.fileName, url: draftVideo.url, isLocalOnly: false }
+        : null
+    );
     setInitialSnapshot(
       JSON.stringify({
         title: draft.title.trim(),
@@ -398,6 +473,7 @@ export function CreatePostPage() {
         tags: draft.tags,
         imageUrl: (draft.imageUrl || '').trim(),
         linkUrl: (draft.linkUrl || '').trim(),
+        mediaIds: draftMedia.map((m) => m.id),
       })
     );
     setDraftsOpen(false);
@@ -641,18 +717,22 @@ export function CreatePostPage() {
 
             {/* Horizontal Media & Links Attachment Area */}
             <div className="rounded-2xl border border-dashed border-[var(--th-border-strong)]/60 bg-[var(--th-surface-soft)] p-4 sm:p-5 transition">
-              {!imageUrl && !videoPreview && !linkUrl && !linkEditorOpen ? (
+              {!imageUrl && !videoAttachment && !linkUrl && !linkEditorOpen ? (
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <span className="text-sm text-[var(--th-text-secondary)]">
-                    Add media or links (optional)
+                    Add media or links (optional · images ≤ 4 MB, videos ≤ 25 MB)
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--th-border)] bg-[var(--th-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--th-text-primary)] transition hover:bg-[var(--th-surface-hover)]">
                       <ImagePlus className="h-3.5 w-3.5 text-[var(--th-accent)]" />
-                      <span>{uploadingImage ? 'Uploading...' : 'Add Images or Video'}</span>
+                      <span>
+                        {uploadingImage
+                          ? `Uploading${uploadProgress !== null ? ` (${uploadProgress}%)` : '...'}`
+                          : 'Add Images or Video'}
+                      </span>
                       <input
                         type="file"
-                        accept="image/png,image/jpeg,image/webp,image/gif,video/*"
+                        accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/ogg"
                         onChange={handleMediaUpload}
                         className="hidden"
                         disabled={uploadingImage}
@@ -674,13 +754,21 @@ export function CreatePostPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium text-[var(--th-text-secondary)]">Attachments</span>
                     <div className="flex flex-wrap items-center gap-2">
-                      {!imageUrl && (
+                      {(!imageUrl || !videoAttachment) && (
                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--th-border)] bg-[var(--th-surface)] px-3 py-1 text-xs text-[var(--th-text-primary)] hover:bg-[var(--th-surface-hover)]">
                           <Plus className="h-3 w-3" />
-                          <span>{uploadingImage ? 'Uploading...' : 'Add Images or Video'}</span>
+                          <span>
+                            {uploadingImage
+                              ? `Uploading${uploadProgress !== null ? ` (${uploadProgress}%)` : '...'}`
+                              : !imageUrl && !videoAttachment
+                                ? 'Add Images or Video'
+                                : imageUrl
+                                  ? 'Add Video'
+                                  : 'Add Image'}
+                          </span>
                           <input
                             type="file"
-                            accept="image/png,image/jpeg,image/webp,image/gif,video/*"
+                            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/ogg"
                             onChange={handleMediaUpload}
                             className="hidden"
                             disabled={uploadingImage}
@@ -754,7 +842,14 @@ export function CreatePostPage() {
                       />
                       <button
                         type="button"
-                        onClick={() => setImageUrl('')}
+                        onClick={() => {
+                          const removed = uploadedMedia.find((m) => m.mediaKind === 'image');
+                          setImageUrl('');
+                          setUploadedMedia((prev) => prev.filter((m) => m.mediaKind !== 'image'));
+                          if (removed && !activePostId) {
+                            void forumRepository.deleteMedia?.(removed.id).catch(() => undefined);
+                          }
+                        }}
                         className="absolute top-2.5 right-2.5 rounded-full bg-[var(--th-bg)]/85 p-1.5 text-[var(--th-text-primary)] hover:bg-[var(--th-bg)]"
                         aria-label="Remove image"
                       >
@@ -763,27 +858,34 @@ export function CreatePostPage() {
                     </div>
                   )}
 
-                  {/* Local Video Preview (honest non-persistent status) */}
-                  {videoPreview && (
+                  {/* Video Attachment Preview */}
+                  {videoAttachment && (
                     <div className="relative overflow-hidden rounded-xl border border-[var(--th-border)] bg-[var(--th-bg)]">
                       <video
-                        src={videoPreview.objectUrl}
+                        src={videoAttachment.url}
                         controls
+                        preload="metadata"
                         className="max-h-80 w-full"
                       />
                       <div className="flex items-center justify-between border-t border-[var(--th-border)] bg-[var(--th-surface)] px-3 py-2 text-xs text-[var(--th-text-secondary)]">
                         <span className="inline-flex items-center gap-1.5 truncate">
                           <Film className="h-3.5 w-3.5 text-[var(--th-accent)]" />
-                          {videoPreview.name} · Local preview only (video files are not persisted on publish)
+                          {videoAttachment.name}
+                          {videoAttachment.isLocalOnly ? ' · Local preview only' : ' · Stored in R/ornate Drive'}
                         </span>
                         <button
                           type="button"
                           onClick={() => {
-                            URL.revokeObjectURL(videoPreview.objectUrl);
-                            setVideoPreview(null);
+                            if (videoAttachment.isLocalOnly) {
+                              URL.revokeObjectURL(videoAttachment.url);
+                            } else if (videoAttachment.id && !activePostId) {
+                              void forumRepository.deleteMedia?.(videoAttachment.id).catch(() => undefined);
+                            }
+                            setVideoAttachment(null);
+                            setUploadedMedia((prev) => prev.filter((m) => m.mediaKind !== 'video'));
                           }}
                           className="ml-2 shrink-0 text-[var(--th-text-secondary)] hover:text-[var(--th-danger-btn)]"
-                          aria-label="Remove video preview"
+                          aria-label="Remove video"
                         >
                           <X className="h-4 w-4" />
                         </button>

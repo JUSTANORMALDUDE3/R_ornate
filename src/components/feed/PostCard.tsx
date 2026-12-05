@@ -17,7 +17,7 @@ import {
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
-import { forumRepository } from '../../services/localApiRepository';
+import { forumRepository } from '../../services/repository';
 import type { Post, VoteValue } from '../../types/forum';
 import { formatFullDate, formatRelativeTime } from '../../utils/time';
 import { getButtonTapProps, getDropdownVariants } from '../../animations';
@@ -352,6 +352,21 @@ export function PostCard({ post, onPostUpdated, onPostDeleted }: PostCardProps) 
           />
         </Link>
       )}
+
+      {/* Optional Video Attachment */}
+      {post.media?.filter((m) => m.mediaKind === 'video').map((video) => (
+        <div
+          key={video.id}
+          className="mt-3 overflow-hidden rounded-xl border border-[var(--th-border)] bg-[var(--th-bg)]"
+        >
+          <video
+            src={video.url}
+            controls
+            preload="metadata"
+            className="max-h-80 w-full"
+          />
+        </div>
+      ))}
 
       {/* Tags */}
       {post.tags.length > 0 && (

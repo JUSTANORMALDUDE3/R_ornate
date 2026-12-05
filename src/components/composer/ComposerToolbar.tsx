@@ -13,7 +13,7 @@ import {
   Strikethrough,
   X,
 } from 'lucide-react';
-import { forumRepository } from '../../services/localApiRepository';
+import { forumRepository } from '../../services/repository';
 import { useToast } from '../../hooks/useToast';
 
 interface ComposerToolbarProps {
@@ -145,29 +145,38 @@ export function ComposerToolbar({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      showToast('Inline image must be smaller than 3 MB.', 'error');
+    if (file.size > 4 * 1024 * 1024) {
+      showToast('Inline image must be 4 MB or smaller.', 'error');
       return;
     }
     setUploadingInline(true);
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const res = await forumRepository.uploadImage(String(reader.result));
-        const el = textareaRef.current;
-        const start = el ? el.selectionStart : value.length;
-        const end = el ? el.selectionEnd : value.length;
-        const prefix = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
-        const snippet = `${prefix}![${file.name.replace(/\.[^.]+$/, '')}](${res.url})\n`;
-        onChange(`${value.slice(0, start)}${snippet}${value.slice(end)}`);
-        showToast('Image inserted into post body.', 'success');
-      } catch (err) {
-        showToast((err as Error).message || 'Could not upload inline image.', 'error');
-      } finally {
-        setUploadingInline(false);
+    try {
+      let uploadedUrl = '';
+      if (forumRepository.uploadMedia) {
+        const media = await forumRepository.uploadMedia(file);
+        uploadedUrl = media.url;
+      } else {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error('Could not read file.'));
+          reader.readAsDataURL(file);
+        });
+        const res = await forumRepository.uploadImage(dataUrl);
+        uploadedUrl = res.url;
       }
-    };
-    reader.readAsDataURL(file);
+      const el = textareaRef.current;
+      const start = el ? el.selectionStart : value.length;
+      const end = el ? el.selectionEnd : value.length;
+      const prefix = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
+      const snippet = `${prefix}![${file.name.replace(/\.[^.]+$/, '')}](${uploadedUrl})\n`;
+      onChange(`${value.slice(0, start)}${snippet}${value.slice(end)}`);
+      showToast('Image inserted into post body.', 'success');
+    } catch (err) {
+      showToast((err as Error).message || 'Could not upload inline image.', 'error');
+    } finally {
+      setUploadingInline(false);
+    }
   }
 
   const iconBtnClass =

@@ -5,7 +5,7 @@ import { Avatar } from '../components/common/Avatar';
 import { PostCard } from '../components/feed/PostCard';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
-import { forumRepository } from '../services/localApiRepository';
+import { forumRepository } from '../services/repository';
 import type { PublicProfileData } from '../types/forum';
 import { formatRelativeTime } from '../utils/time';
 

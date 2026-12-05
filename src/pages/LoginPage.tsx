@@ -1,16 +1,18 @@
 import { useState, type FormEvent } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { Lock, User as UserIcon } from 'lucide-react';
+import { Lock, Mail, User as UserIcon } from 'lucide-react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { getButtonTapProps } from '../animations';
 import { Logo } from '../components/common/Logo';
 import { useAuth } from '../hooks/useAuth';
+import { isSupabaseConfigured } from '../lib/supabase';
 
 export function LoginPage() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
+  const useEmailAuth = isSupabaseConfigured();
 
-  const [username, setUsername] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -23,10 +25,10 @@ export function LoginPage() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    const trimmedUser = username.trim();
+    const trimmed = identifier.trim();
 
-    if (!trimmedUser) {
-      setError('Please enter your username.');
+    if (!trimmed) {
+      setError(useEmailAuth ? 'Please enter your email address.' : 'Please enter your username.');
       return;
     }
     if (!password) {
@@ -37,10 +39,10 @@ export function LoginPage() {
     setError('');
     setSubmitting(true);
     try {
-      await login(trimmedUser, password);
+      await login(trimmed, password);
       navigate('/', { replace: true });
     } catch (err) {
-      setError((err as Error).message || 'Invalid username or password.');
+      setError((err as Error).message || 'Invalid credentials.');
     } finally {
       setSubmitting(false);
     }
@@ -71,22 +73,26 @@ export function LoginPage() {
 
           <div>
             <label
-              htmlFor="username"
+              htmlFor="identifier"
               className="block text-xs font-semibold tracking-wide text-[var(--th-text-secondary)] uppercase"
             >
-              Username
+              {useEmailAuth ? 'Email' : 'Username'}
             </label>
             <div className="relative mt-1.5">
-              <UserIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--th-text-secondary)]" />
+              {useEmailAuth ? (
+                <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--th-text-secondary)]" />
+              ) : (
+                <UserIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--th-text-secondary)]" />
+              )}
               <input
-                id="username"
-                name="username"
-                type="text"
-                autoComplete="username"
+                id="identifier"
+                name={useEmailAuth ? 'email' : 'username'}
+                type={useEmailAuth ? 'email' : 'text'}
+                autoComplete={useEmailAuth ? 'email' : 'username'}
                 autoFocus
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="Enter username"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder={useEmailAuth ? 'name@example.com' : 'Enter username'}
                 className="h-11 w-full rounded-xl border border-[var(--th-border)] bg-[var(--th-input-bg)] pl-10 pr-3.5 text-sm text-[var(--th-text-primary)] placeholder:text-[var(--th-text-muted)] transition focus:border-[var(--th-accent)] focus:outline-none"
               />
             </div>
@@ -122,6 +128,12 @@ export function LoginPage() {
           >
             {submitting ? 'Signing in...' : 'Log In'}
           </motion.button>
+
+          {useEmailAuth && (
+            <p className="pt-1 text-center text-xs text-[var(--th-text-muted)]">
+              Private community — member accounts are created by administrators.
+            </p>
+          )}
         </form>
       </div>
     </div>

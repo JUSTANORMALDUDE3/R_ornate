@@ -22,7 +22,7 @@ import { VoteControls } from '../components/feed/VoteControls';
 import { useAuth } from '../hooks/useAuth';
 import { useForumMeta } from '../hooks/useForumMeta';
 import { useToast } from '../hooks/useToast';
-import { forumRepository } from '../services/localApiRepository';
+import { forumRepository } from '../services/repository';
 import type { CommentItem, Post, VoteValue } from '../types/forum';
 import { formatFullDate, formatRelativeTime } from '../utils/time';
 
@@ -269,6 +269,20 @@ export function PostDetailPage() {
                   />
                 </div>
               )}
+
+              {post.media?.filter((m) => m.mediaKind === 'video').map((video) => (
+                <div
+                  key={video.id}
+                  className="mt-5 overflow-hidden rounded-xl border border-[var(--th-border)] bg-[var(--th-bg)]"
+                >
+                  <video
+                    src={video.url}
+                    controls
+                    preload="metadata"
+                    className="max-h-[520px] w-full"
+                  />
+                </div>
+              ))}
 
               {post.tags.length > 0 && (
                 <div className="mt-4 flex flex-wrap gap-1.5">

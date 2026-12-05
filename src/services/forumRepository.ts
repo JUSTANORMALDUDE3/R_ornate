@@ -1,10 +1,12 @@
 import type {
+  AdminMemberItem,
   AdminOverview,
   AuthUser,
   Category,
   CommentItem,
   FeedSort,
   ForumMeta,
+  MediaAttachment,
   NotificationItem,
   Post,
   PostInput,
@@ -43,6 +45,10 @@ export interface ForumRepository {
   toggleBookmark(postId: string): Promise<{ isBookmarked: boolean }>;
   reportPost(postId: string, reason: string): Promise<void>;
   uploadImage(dataUrl: string): Promise<{ url: string }>;
+  uploadMedia?(file: File, onProgress?: (percent: number) => void): Promise<MediaAttachment>;
+  deleteMedia?(mediaId: string): Promise<void>;
+  syncMediaSession?(): Promise<void>;
+  clearMediaSession?(): Promise<void>;
 
   // Comments
   getComments(postId: string): Promise<CommentItem[]>;
@@ -63,6 +69,18 @@ export interface ForumRepository {
 
   // Admin
   getAdminOverview(): Promise<AdminOverview>;
+  getAdminMembers?(): Promise<AdminMemberItem[]>;
+  createMemberAccount?(input: {
+    email: string;
+    password: string;
+    username: string;
+    displayName: string;
+    role?: 'admin' | 'member';
+  }): Promise<AdminMemberItem>;
+  updateMemberAccess?(
+    userId: string,
+    updates: { status?: 'active' | 'suspended'; role?: 'admin' | 'member' }
+  ): Promise<AdminMemberItem>;
   togglePinPost(postId: string, isPinned?: boolean): Promise<{ isPinned: boolean }>;
   toggleLockPost(postId: string, isLocked?: boolean): Promise<{ isLocked: boolean }>;
   createCategory(name: string, description: string): Promise<Category>;

@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { EmptyState } from '../components/common/EmptyState';
 import { PostCard } from '../components/feed/PostCard';
 import { useForumMeta } from '../hooks/useForumMeta';
-import { forumRepository } from '../services/localApiRepository';
+import { forumRepository } from '../services/repository';
 import type { Post } from '../types/forum';
 
 export function SavedPage() {

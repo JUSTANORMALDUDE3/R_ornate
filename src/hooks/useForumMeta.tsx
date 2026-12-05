@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { forumRepository } from '../services/localApiRepository';
+import { forumRepository } from '../services/repository';
 import { useAuth } from './useAuth';
 import type { Category, ForumStats, NotificationItem, SidebarPostItem } from '../types/forum';
 

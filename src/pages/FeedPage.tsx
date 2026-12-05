@@ -9,7 +9,7 @@ import { FeedControls } from '../components/feed/FeedControls';
 import { PostCard } from '../components/feed/PostCard';
 import { useAuth } from '../hooks/useAuth';
 import { useForumMeta } from '../hooks/useForumMeta';
-import { forumRepository } from '../services/localApiRepository';
+import { forumRepository } from '../services/repository';
 import type { FeedSort, Post } from '../types/forum';
 
 const SORT_ORDER: Record<FeedSort, number> = {

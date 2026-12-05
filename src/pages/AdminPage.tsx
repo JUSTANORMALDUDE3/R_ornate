@@ -13,19 +13,21 @@ import {
   Shield,
   Trash2,
   Unlock,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { Link, Navigate } from 'react-router-dom';
+import { Avatar } from '../components/common/Avatar';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { useAuth } from '../hooks/useAuth';
 import { useForumMeta } from '../hooks/useForumMeta';
 import { useToast } from '../hooks/useToast';
-import { forumRepository } from '../services/localApiRepository';
-import type { AdminOverview, Category, Post } from '../types/forum';
+import { forumRepository } from '../services/repository';
+import type { AdminMemberItem, AdminOverview, Category, Post } from '../types/forum';
 import { formatRelativeTime } from '../utils/time';
 
-type AdminTab = 'overview' | 'posts' | 'categories' | 'reports' | 'announcements';
+type AdminTab = 'overview' | 'members' | 'posts' | 'categories' | 'reports' | 'announcements';
 
 export function AdminPage() {
   const { user } = useAuth();
@@ -55,13 +57,26 @@ export function AdminPage() {
   const [annContent, setAnnContent] = useState('');
   const [publishingAnn, setPublishingAnn] = useState(false);
 
+  // Members state
+  const [members, setMembers] = useState<AdminMemberItem[]>([]);
+  const [newMemberEmail, setNewMemberEmail] = useState('');
+  const [newMemberDisplayName, setNewMemberDisplayName] = useState('');
+  const [newMemberUsername, setNewMemberUsername] = useState('');
+  const [newMemberPassword, setNewMemberPassword] = useState('');
+  const [newMemberRole, setNewMemberRole] = useState<'member' | 'admin'>('member');
+  const [creatingMember, setCreatingMember] = useState(false);
+
   const loadOverview = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const overview = await forumRepository.getAdminOverview();
+      const [overview, memberList] = await Promise.all([
+        forumRepository.getAdminOverview(),
+        forumRepository.getAdminMembers ? forumRepository.getAdminMembers() : Promise.resolve([]),
+      ]);
       setData(overview);
       setNoticeText(overview.communityNotice);
+      setMembers(memberList);
     } catch (err) {
       setError((err as Error).message || 'Could not load admin dashboard.');
     } finally {
@@ -219,8 +234,65 @@ export function AdminPage() {
     }
   }
 
+  async function handleCreateMember(e: FormEvent) {
+    e.preventDefault();
+    if (!forumRepository.createMemberAccount) {
+      showToast('Member provisioning requires the Supabase backend.', 'error');
+      return;
+    }
+    setCreatingMember(true);
+    try {
+      await forumRepository.createMemberAccount({
+        email: newMemberEmail.trim(),
+        displayName: newMemberDisplayName.trim(),
+        username: newMemberUsername.trim().toLowerCase(),
+        password: newMemberPassword,
+        role: newMemberRole,
+      });
+      setNewMemberEmail('');
+      setNewMemberDisplayName('');
+      setNewMemberUsername('');
+      setNewMemberPassword('');
+      setNewMemberRole('member');
+      await Promise.all([loadOverview(), refreshMeta()]);
+      showToast('Member account created.', 'success');
+    } catch (err) {
+      showToast((err as Error).message || 'Could not create member.', 'error');
+    } finally {
+      setCreatingMember(false);
+    }
+  }
+
+  async function handleToggleMemberStatus(member: AdminMemberItem) {
+    if (!forumRepository.updateMemberAccess) return;
+    const nextStatus = member.status === 'suspended' ? 'active' : 'suspended';
+    try {
+      await forumRepository.updateMemberAccess(member.id, { status: nextStatus });
+      await Promise.all([loadOverview(), refreshMeta()]);
+      showToast(
+        nextStatus === 'suspended' ? `@${member.username} suspended.` : `@${member.username} reactivated.`,
+        'success'
+      );
+    } catch (err) {
+      showToast((err as Error).message || 'Could not update member status.', 'error');
+    }
+  }
+
+  async function handleToggleMemberRole(member: AdminMemberItem) {
+    if (!forumRepository.updateMemberAccess) return;
+    const nextRole = member.role === 'admin' ? 'member' : 'admin';
+    try {
+      await forumRepository.updateMemberAccess(member.id, { role: nextRole });
+      await loadOverview();
+      showToast(`@${member.username} is now ${nextRole}.`, 'success');
+    } catch (err) {
+      showToast((err as Error).message || 'Could not update member role.', 'error');
+    }
+  }
+
   const tabs: Array<{ id: AdminTab; label: string }> = [
     { id: 'overview', label: 'Overview' },
+    { id: 'members', label: `Members (${members.length})` },
     { id: 'posts', label: `Posts (${data?.posts.length ?? 0})` },
     { id: 'categories', label: `Categories (${data?.categories.length ?? 0})` },
     {
@@ -371,6 +443,149 @@ export function AdminPage() {
                       </div>
                     ))}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* MEMBERS */}
+            {tab === 'members' && (
+              <div className="space-y-4">
+                <form
+                  onSubmit={handleCreateMember}
+                  className="rounded-2xl border border-[var(--th-border)] bg-[var(--th-surface)] p-5 space-y-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <UserPlus className="h-4 w-4 text-[var(--th-accent)]" />
+                    <h2 className="text-sm font-semibold text-[var(--th-text-primary)]">
+                      Add Neighbor or Friend Account
+                    </h2>
+                  </div>
+                  <p className="text-xs text-[var(--th-text-secondary)]">
+                    Public registration is disabled. Create accounts here and share login credentials directly with trusted neighbors.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    <input
+                      type="email"
+                      required
+                      value={newMemberEmail}
+                      onChange={(e) => setNewMemberEmail(e.target.value)}
+                      placeholder="Email address"
+                      className="h-10 rounded-xl border border-[var(--th-border)] bg-[var(--th-input-bg)] px-3.5 text-sm text-[var(--th-text-primary)] placeholder:text-[var(--th-text-muted)] focus:border-[var(--th-accent)] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={newMemberDisplayName}
+                      onChange={(e) => setNewMemberDisplayName(e.target.value)}
+                      placeholder="Display name"
+                      maxLength={50}
+                      className="h-10 rounded-xl border border-[var(--th-border)] bg-[var(--th-input-bg)] px-3.5 text-sm text-[var(--th-text-primary)] placeholder:text-[var(--th-text-muted)] focus:border-[var(--th-accent)] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      required
+                      value={newMemberUsername}
+                      onChange={(e) => setNewMemberUsername(e.target.value)}
+                      placeholder="username"
+                      maxLength={28}
+                      className="h-10 rounded-xl border border-[var(--th-border)] bg-[var(--th-input-bg)] px-3.5 text-sm text-[var(--th-text-primary)] placeholder:text-[var(--th-text-muted)] focus:border-[var(--th-accent)] focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={newMemberPassword}
+                      onChange={(e) => setNewMemberPassword(e.target.value)}
+                      placeholder="Temp password (8+ chars)"
+                      className="h-10 rounded-xl border border-[var(--th-border)] bg-[var(--th-input-bg)] px-3.5 text-sm text-[var(--th-text-primary)] placeholder:text-[var(--th-text-muted)] focus:border-[var(--th-accent)] focus:outline-none"
+                    />
+                    <div className="flex gap-2">
+                      <select
+                        value={newMemberRole}
+                        onChange={(e) => setNewMemberRole(e.target.value === 'admin' ? 'admin' : 'member')}
+                        className="h-10 flex-1 rounded-xl border border-[var(--th-border)] bg-[var(--th-input-bg)] px-3 text-sm text-[var(--th-text-primary)] focus:border-[var(--th-accent)] focus:outline-none"
+                      >
+                        <option value="member">Member</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                      <button
+                        type="submit"
+                        disabled={creatingMember}
+                        className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--th-btn-primary-bg)] px-4 text-xs font-semibold text-[var(--th-btn-primary-text)] hover:bg-[var(--th-btn-primary-hover)] disabled:opacity-50"
+                      >
+                        <Plus className="h-4 w-4" />
+                        {creatingMember ? 'Adding...' : 'Add'}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+
+                <div className="space-y-2.5">
+                  {members.map((m) => {
+                    const isSelf = m.id === user?.id;
+                    return (
+                      <div
+                        key={m.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-[var(--th-border)] bg-[var(--th-surface)] p-4"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Avatar
+                            name={m.displayName}
+                            color={m.avatarColor}
+                            imageUrl={m.avatarUrl}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                to={`/profile/${m.username}`}
+                                className="text-sm font-semibold text-[var(--th-text-primary)] hover:text-[var(--th-accent)] truncate"
+                              >
+                                {m.displayName}
+                              </Link>
+                              <span className="text-xs text-[var(--th-text-secondary)]">@{m.username}</span>
+                              {m.role === 'admin' && (
+                                <span className="rounded-full bg-[var(--th-badge-bg)] border border-[var(--th-border)] px-2 py-0.5 text-[10px] font-semibold text-[var(--th-text-primary)]">
+                                  Admin
+                                </span>
+                              )}
+                              {m.status === 'suspended' && (
+                                <span className="rounded-full border border-[var(--th-danger-border)] bg-[var(--th-danger-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--th-danger-btn)]">
+                                  Suspended
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-[var(--th-text-secondary)] truncate">
+                              {m.email || 'No email'} · Joined {formatRelativeTime(m.createdAt)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {!isSelf && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleMemberRole(m)}
+                              className="rounded-lg border border-[var(--th-border)] bg-[var(--th-surface-soft)] px-2.5 py-1.5 text-xs text-[var(--th-text-primary)] hover:bg-[var(--th-surface-hover)]"
+                            >
+                              {m.role === 'admin' ? 'Make Member' : 'Make Admin'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleMemberStatus(m)}
+                              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                                m.status === 'suspended'
+                                  ? 'border-[var(--th-border)] bg-[var(--th-btn-primary-bg)] text-[var(--th-btn-primary-text)] hover:bg-[var(--th-btn-primary-hover)]'
+                                  : 'border-[var(--th-danger-border)] bg-[var(--th-surface-soft)] text-[var(--th-danger-btn)] hover:bg-[var(--th-surface-hover)]'
+                              }`}
+                            >
+                              {m.status === 'suspended' ? 'Reactivate' : 'Suspend'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

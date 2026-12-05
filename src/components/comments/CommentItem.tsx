@@ -11,7 +11,7 @@ import {
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
-import { forumRepository } from '../../services/localApiRepository';
+import { forumRepository } from '../../services/repository';
 import type { CommentItem as CommentType, VoteValue } from '../../types/forum';
 import { formatFullDate, formatRelativeTime } from '../../utils/time';
 import { Avatar } from '../common/Avatar';

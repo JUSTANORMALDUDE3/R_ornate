@@ -5,16 +5,19 @@
   "description": "R/ornate — A Reddit-inspired private community discussion forum",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n API,WEB -c yellow,cyan \"npm run dev:server\" \"npm run dev:client\"",
+    "dev": "vite",
+    "dev:legacy": "concurrently -k -n API,WEB -c yellow,cyan \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "tsx watch server/src/index.ts",
     "dev:client": "vite",
     "seed": "tsx server/src/db/seed.ts",
-    "build": "vite build && tsc -p server/tsconfig.json",
-    "typecheck": "tsc --noEmit && tsc -p server/tsconfig.json --noEmit",
+    "build": "vite build",
+    "build:server": "tsc -p server/tsconfig.json",
+    "typecheck": "tsc --noEmit && tsc -p api/tsconfig.json --noEmit && tsc -p server/tsconfig.json --noEmit",
     "start": "node server/dist/index.js",
     "test": "tsx --test server/tests/api.test.ts"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "cookie-parser": "^1.4.7",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",

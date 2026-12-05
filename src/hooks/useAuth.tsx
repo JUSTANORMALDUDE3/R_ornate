@@ -1,11 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { forumRepository } from '../services/localApiRepository';
+import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase';
+import { forumRepository } from '../services/repository';
 import type { AuthUser } from '../types/forum';
 
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
-  login: (username: string, password: string) => Promise<AuthUser>;
+  login: (identifier: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   setUser: (user: AuthUser | null) => void;
@@ -20,6 +21,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshUser = useCallback(async () => {
     try {
       const current = await forumRepository.getCurrentUser();
+      if (current) {
+        await forumRepository.syncMediaSession?.();
+      }
       setUser(current);
     } catch {
       setUser(null);
@@ -30,15 +34,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshUser();
+
+    if (!isSupabaseConfigured()) return;
+
+    const { data: subscription } = getSupabaseClient().auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        setUser(null);
+        setLoading(false);
+      } else if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        void refreshUser();
+      }
+    });
+
+    return () => {
+      subscription.subscription.unsubscribe();
+    };
   }, [refreshUser]);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const loggedIn = await forumRepository.login(username, password);
+  const login = useCallback(async (identifier: string, password: string) => {
+    const loggedIn = await forumRepository.login(identifier, password);
+    await forumRepository.syncMediaSession?.();
     setUser(loggedIn);
     return loggedIn;
   }, []);
 
   const logout = useCallback(async () => {
+    await forumRepository.clearMediaSession?.();
     await forumRepository.logout();
     setUser(null);
   }, []);

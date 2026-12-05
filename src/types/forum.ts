@@ -35,6 +35,15 @@ export interface Category {
   post_count?: number;
 }
 
+export interface MediaAttachment {
+  id: string;
+  url: string;
+  mediaKind: 'image' | 'video';
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+}
+
 export interface Post {
   id: string;
   title: string;
@@ -42,6 +51,7 @@ export interface Post {
   tags: string[];
   imageUrl: string | null;
   linkUrl: string | null;
+  media?: MediaAttachment[];
   isPinned: boolean;
   isLocked: boolean;
   isDraft: boolean;
@@ -154,6 +164,19 @@ export interface ReportItem {
   postId: string | null;
 }
 
+export interface AdminMemberItem {
+  id: string;
+  email: string | null;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  avatarColor: string;
+  role: UserRole;
+  status: 'active' | 'pending' | 'suspended';
+  createdAt: string;
+  lastSignInAt: string | null;
+}
+
 export interface AdminOverview {
   counts: {
     totalMembers: number;
@@ -175,5 +198,6 @@ export interface PostInput {
   tags: string[];
   imageUrl: string | null;
   linkUrl: string | null;
+  mediaAttachmentIds?: string[];
   isDraft: boolean;
 }

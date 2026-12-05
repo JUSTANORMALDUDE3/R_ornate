@@ -6,7 +6,7 @@ import { EmptyState } from '../components/common/EmptyState';
 import { PostCard } from '../components/feed/PostCard';
 import { useForumMeta } from '../hooks/useForumMeta';
 import { useToast } from '../hooks/useToast';
-import { forumRepository } from '../services/localApiRepository';
+import { forumRepository } from '../services/repository';
 import type { Post } from '../types/forum';
 import { formatRelativeTime } from '../utils/time';
 

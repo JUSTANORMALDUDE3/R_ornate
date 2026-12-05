@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Lock, MessageSquare } from 'lucide-react';
 import { useToast } from '../../hooks/useToast';
-import { forumRepository } from '../../services/localApiRepository';
+import { forumRepository } from '../../services/repository';
 import type { CommentItem as CommentType } from '../../types/forum';
 import { CommentItem, type ThreadedComment } from './CommentItem';
 

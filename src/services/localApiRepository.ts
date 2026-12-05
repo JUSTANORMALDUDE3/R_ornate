@@ -260,4 +260,5 @@ class LocalApiRepository implements ForumRepository {
   }
 }
 
-export const forumRepository: ForumRepository = new LocalApiRepository();
+export const localApiRepository = new LocalApiRepository();
+export const forumRepository: ForumRepository = localApiRepository;
