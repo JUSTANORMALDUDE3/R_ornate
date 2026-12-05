@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+@theme {
+  --color-espresso: #4B2F2B;
+  --color-deep-terracotta: #8E5E53;
+  --color-dusty-terracotta: #B98576;
+  --color-clay: #D0B1A3;
+  --color-linen: #E6D8CF;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* Core Terracotta Hush Palette */
+  --color-espresso: #4B2F2B;
+  --color-deep-terracotta: #8E5E53;
+  --color-dusty-terracotta: #B98576;
+  --color-clay: #D0B1A3;
+  --color-linen: #E6D8CF;
+
+  /* Dark Edition Surface Hierarchy */
+  --th-bg: var(--color-espresso);
+  --th-nav-bg: color-mix(in srgb, var(--color-espresso) 92%, var(--color-deep-terracotta));
+  --th-surface: color-mix(in srgb, var(--color-espresso) 84%, var(--color-deep-terracotta));
+  --th-surface-soft: color-mix(in srgb, var(--color-espresso) 74%, var(--color-deep-terracotta));
+  --th-surface-elevated: color-mix(in srgb, var(--color-deep-terracotta) 56%, var(--color-espresso));
+  --th-surface-hover: color-mix(in srgb, var(--color-deep-terracotta) 36%, var(--color-espresso));
+  --th-input-bg: color-mix(in srgb, var(--color-espresso) 94%, var(--color-deep-terracotta));
+
+  /* Typography */
+  --th-text-primary: var(--color-linen);
+  --th-text-secondary: var(--color-clay);
+  --th-text-muted: color-mix(in srgb, var(--color-clay) 72%, var(--color-dusty-terracotta));
+  --th-text-on-accent: var(--color-espresso);
+
+  /* Light Primary Buttons (#E6D8CF bg + #4B2F2B text) */
+  --th-btn-primary-bg: var(--color-linen);
+  --th-btn-primary-hover: color-mix(in srgb, var(--color-clay) 35%, var(--color-linen));
+  --th-btn-primary-text: var(--color-espresso);
+
+  /* Selected Controls (#D0B1A3 bg + #4B2F2B dark text) */
+  --th-selected-bg: var(--color-clay);
+  --th-selected-text: var(--color-espresso);
+  --th-selected-ring: color-mix(in srgb, var(--color-linen) 30%, transparent);
+
+  /* Muted Terracotta Accents */
+  --th-accent: var(--color-dusty-terracotta);
+  --th-accent-hover: var(--color-clay);
+  --th-accent-soft: color-mix(in srgb, var(--color-deep-terracotta) 28%, transparent);
+  --th-accent-muted: var(--color-dusty-terracotta);
+
+  /* Restrained Borders & Backdrop */
+  --th-border: color-mix(in srgb, var(--color-dusty-terracotta) 30%, transparent);
+  --th-border-strong: color-mix(in srgb, var(--color-dusty-terracotta) 58%, transparent);
+  --th-backdrop: color-mix(in srgb, var(--color-espresso) 76%, transparent);
+
+  /* Voting & Status */
+  --th-upvote: var(--color-linen);
+  --th-downvote: var(--color-dusty-terracotta);
+  --th-danger-bg: color-mix(in srgb, var(--color-deep-terracotta) 32%, var(--color-espresso));
+  --th-danger-border: color-mix(in srgb, var(--color-dusty-terracotta) 55%, transparent);
+  --th-danger-btn: var(--color-dusty-terracotta);
+  --th-danger-btn-bg: var(--color-deep-terracotta);
+  --th-danger-btn-hover: color-mix(in srgb, var(--color-dusty-terracotta) 30%, var(--color-deep-terracotta));
+  --th-badge-bg: color-mix(in srgb, var(--color-deep-terracotta) 28%, var(--color-espresso));
+}
+
+html {
+  overflow-y: scroll;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--th-bg);
+  color: var(--th-text-primary);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--th-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--color-deep-terracotta) 70%, var(--color-espresso));
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-dusty-terracotta);
+}
