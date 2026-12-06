@@ -44,13 +44,14 @@ export function getSupabaseAdminClient(): SupabaseClient {
  * Verifies a Supabase Bearer token from an API request and returns the active member profile.
  */
 export async function verifyActiveMemberRequest(req: BearerRequestLike): Promise<VerifiedMember | null> {
-  const authHeader = req.headers.authorization;
+  const authHeader = req.headers.authorization || (req.headers as Record<string, string | string[] | undefined>).Authorization;
   const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
-  if (!raw || !raw.startsWith('Bearer ')) {
+  const bearerMatch = typeof raw === 'string' ? raw.match(/^Bearer\s+(.+)$/i) : null;
+  if (!bearerMatch) {
     return null;
   }
 
-  const token = raw.slice('Bearer '.length).trim();
+  const token = bearerMatch[1].trim();
   if (!token) {
     return null;
   }
@@ -58,6 +59,7 @@ export async function verifyActiveMemberRequest(req: BearerRequestLike): Promise
   const admin = getSupabaseAdminClient();
   const { data: userData, error: userErr } = await admin.auth.getUser(token);
   if (userErr || !userData.user) {
+    console.warn('[auth] verifyActiveMemberRequest getUser failed:', userErr?.message || 'no user');
     return null;
   }
 

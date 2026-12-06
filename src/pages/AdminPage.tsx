@@ -59,6 +59,7 @@ export function AdminPage() {
 
   // Members state
   const [members, setMembers] = useState<AdminMemberItem[]>([]);
+  const [membersError, setMembersError] = useState('');
   const [newMemberEmail, setNewMemberEmail] = useState('');
   const [newMemberDisplayName, setNewMemberDisplayName] = useState('');
   const [newMemberUsername, setNewMemberUsername] = useState('');
@@ -69,18 +70,24 @@ export function AdminPage() {
   const loadOverview = useCallback(async () => {
     setLoading(true);
     setError('');
+    setMembersError('');
     try {
-      const [overview, memberList] = await Promise.all([
-        forumRepository.getAdminOverview(),
-        forumRepository.getAdminMembers ? forumRepository.getAdminMembers() : Promise.resolve([]),
-      ]);
+      const overview = await forumRepository.getAdminOverview();
       setData(overview);
       setNoticeText(overview.communityNotice);
-      setMembers(memberList);
     } catch (err) {
       setError((err as Error).message || 'Could not load admin dashboard.');
     } finally {
       setLoading(false);
+    }
+
+    if (forumRepository.getAdminMembers) {
+      try {
+        const memberList = await forumRepository.getAdminMembers();
+        setMembers(memberList);
+      } catch (err) {
+        setMembersError((err as Error).message || 'Could not load members.');
+      }
     }
   }, []);
 
@@ -450,6 +457,19 @@ export function AdminPage() {
             {/* MEMBERS */}
             {tab === 'members' && (
               <div className="space-y-4">
+                {membersError && (
+                  <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--th-danger-border)] bg-[var(--th-danger-bg)] px-4 py-3 text-sm text-[var(--th-text-primary)]">
+                    <span>{membersError}</span>
+                    <button
+                      type="button"
+                      onClick={() => void loadOverview()}
+                      className="rounded-lg border border-[var(--th-border)] bg-[var(--th-surface)] px-3 py-1 text-xs font-medium hover:bg-[var(--th-surface-hover)]"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
                 <form
                   onSubmit={handleCreateMember}
                   className="rounded-2xl border border-[var(--th-border)] bg-[var(--th-surface)] p-5 space-y-3"

@@ -86,20 +86,72 @@ function getSlugFromName(name: string): string {
     .replace(/^-|-$/g, '');
 }
 
+async function getValidAccessToken(forceRefresh = false): Promise<string | null> {
+  const client = getSupabaseClient();
+  const { data: sessionData, error } = await client.auth.getSession();
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  let session = sessionData.session;
+  const expiresAtMs = session?.expires_at ? session.expires_at * 1000 : 0;
+  const needsRefresh =
+    Boolean(session) && (forceRefresh || (expiresAtMs > 0 && expiresAtMs < Date.now() + 60_000));
+
+  if (needsRefresh) {
+    const { data: refreshed } = await client.auth.refreshSession();
+    if (refreshed.session) {
+      session = refreshed.session;
+    }
+  }
+
+  return session?.access_token ?? null;
+}
+
+async function authorizedApiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  let token = await getValidAccessToken();
+  if (!token) {
+    throw new Error('Authentication required.');
+  }
+
+  const send = (accessToken: string) => {
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${accessToken}`);
+    return fetch(path, {
+      ...init,
+      credentials: 'include',
+      headers,
+    });
+  };
+
+  let res = await send(token);
+  if (res.status === 401) {
+    const refreshedToken = await getValidAccessToken(true);
+    if (refreshedToken && refreshedToken !== token) {
+      token = refreshedToken;
+      res = await send(token);
+    }
+  }
+
+  return res;
+}
+
 async function requireActiveSessionUser(): Promise<AuthUser> {
   const client = getSupabaseClient();
-  const { data: sessionData, error: sessionErr } = await client.auth.getSession();
-  if (sessionErr) throw new Error(sessionErr.message);
+  const token = await getValidAccessToken();
+  if (!token) {
+    throw new Error('Authentication required.');
+  }
 
-  const authUser = sessionData.session?.user;
-  if (!authUser) {
+  const { data: userData, error: userErr } = await client.auth.getUser(token);
+  if (userErr || !userData.user) {
     throw new Error('Authentication required.');
   }
 
   const { data: profile, error: profErr } = await client
     .from('profiles')
     .select('id, username, display_name, avatar_url, avatar_color, bio, role, status, created_at')
-    .eq('id', authUser.id)
+    .eq('id', userData.user.id)
     .maybeSingle();
 
   if (profErr) throw new Error(profErr.message);
@@ -732,16 +784,7 @@ export class SupabaseForumRepository implements ForumRepository {
   }
 
   async syncMediaSession(): Promise<void> {
-    const client = getSupabaseClient();
-    const { data } = await client.auth.getSession();
-    const token = data.session?.access_token;
-    if (!token) return;
-
-    await fetch('/api/media/session', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { Authorization: `Bearer ${token}` },
-    }).catch(() => undefined);
+    await authorizedApiFetch('/api/media/session', { method: 'POST' }).catch(() => undefined);
   }
 
   async clearMediaSession(): Promise<void> {
@@ -753,18 +796,9 @@ export class SupabaseForumRepository implements ForumRepository {
 
   async uploadImage(dataUrl: string): Promise<{ url: string }> {
     await requireActiveSessionUser();
-    const client = getSupabaseClient();
-    const { data: sessionData } = await client.auth.getSession();
-    const token = sessionData.session?.access_token;
-    if (!token) throw new Error('Authentication required.');
-
-    const response = await fetch('/api/media/upload', {
+    const response = await authorizedApiFetch('/api/media/upload', {
       method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ dataUrl }),
     });
 
@@ -777,19 +811,10 @@ export class SupabaseForumRepository implements ForumRepository {
 
   async uploadMedia(file: File, onProgress?: (percent: number) => void): Promise<MediaAttachment> {
     await requireActiveSessionUser();
-    const client = getSupabaseClient();
-    const { data: sessionData } = await client.auth.getSession();
-    const token = sessionData.session?.access_token;
-    if (!token) throw new Error('Authentication required.');
-
     const mimeType = file.type || 'application/octet-stream';
-    const initRes = await fetch('/api/media/init-upload', {
+    const initRes = await authorizedApiFetch('/api/media/init-upload', {
       method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         fileName: file.name,
         mimeType,
@@ -834,13 +859,9 @@ export class SupabaseForumRepository implements ForumRepository {
       xhr.send(file);
     });
 
-    const completeRes = await fetch('/api/media/complete', {
+    const completeRes = await authorizedApiFetch('/api/media/complete', {
       method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         driveFileId,
         fileName: file.name,
@@ -862,15 +883,8 @@ export class SupabaseForumRepository implements ForumRepository {
 
   async deleteMedia(mediaId: string): Promise<void> {
     await requireActiveSessionUser();
-    const client = getSupabaseClient();
-    const { data: sessionData } = await client.auth.getSession();
-    const token = sessionData.session?.access_token;
-    if (!token) throw new Error('Authentication required.');
-
-    const res = await fetch(`/api/media/${encodeURIComponent(mediaId)}`, {
+    const res = await authorizedApiFetch(`/api/media/${encodeURIComponent(mediaId)}`, {
       method: 'DELETE',
-      credentials: 'include',
-      headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -1578,15 +1592,8 @@ export class SupabaseForumRepository implements ForumRepository {
   async getAdminMembers(): Promise<AdminMemberItem[]> {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
-    const client = getSupabaseClient();
-    const { data: sessionData } = await client.auth.getSession();
-    const token = sessionData.session?.access_token;
-    if (!token) throw new Error('Authentication required.');
 
-    const res = await fetch('/api/admin/members', {
-      credentials: 'include',
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await authorizedApiFetch('/api/admin/members');
     const payload = (await res.json().catch(() => ({}))) as {
       members?: AdminMemberItem[];
       error?: string;
@@ -1606,18 +1613,10 @@ export class SupabaseForumRepository implements ForumRepository {
   }): Promise<AdminMemberItem> {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
-    const client = getSupabaseClient();
-    const { data: sessionData } = await client.auth.getSession();
-    const token = sessionData.session?.access_token;
-    if (!token) throw new Error('Authentication required.');
 
-    const res = await fetch('/api/admin/members', {
+    const res = await authorizedApiFetch('/api/admin/members', {
       method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
     const payload = (await res.json().catch(() => ({}))) as {
@@ -1636,18 +1635,10 @@ export class SupabaseForumRepository implements ForumRepository {
   ): Promise<AdminMemberItem> {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
-    const client = getSupabaseClient();
-    const { data: sessionData } = await client.auth.getSession();
-    const token = sessionData.session?.access_token;
-    if (!token) throw new Error('Authentication required.');
 
-    const res = await fetch('/api/admin/members', {
+    const res = await authorizedApiFetch('/api/admin/members', {
       method: 'PATCH',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, ...updates }),
     });
     const payload = (await res.json().catch(() => ({}))) as {
