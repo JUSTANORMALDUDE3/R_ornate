@@ -16,7 +16,7 @@ export function MainLayout({ children, hideRightSidebar = false }: MainLayoutPro
     <div className="min-h-screen bg-[var(--th-bg)] text-[var(--th-text-primary)] flex flex-col">
       <TopNav onOpenMobileMenu={() => setMobileDrawerOpen(true)} />
 
-      <div className="mx-auto flex w-full max-w-[1440px] flex-1">
+      <div className="flex w-full flex-1">
         <LeftSidebar
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}

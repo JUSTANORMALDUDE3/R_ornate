@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 72" width="360" height="72" fill="none">
+  <rect x="4" y="4" width="64" height="64" rx="14" fill="#E6D8CF"/>
+  <g transform="translate(4 4) scale(0.125)">
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M 144 124 C 144 115 151 108 160 108 L 272 108 C 336 108 372 144 372 199 C 372 243 345 274 300 285 C 324 316 346 350 370 388 C 374 395 370 404 360 404 L 312 404 C 304 404 298 400 293 392 C 272 356 252 322 234 289 L 206 289 L 206 390 C 206 398 200 404 192 404 L 158 404 C 150 404 144 398 144 390 Z M 206 162 L 264 162 C 295 162 311 176 311 199 C 311 222 295 236 264 236 L 206 236 Z" fill="#4B2F2B"/>
+  </g>
+  <text x="86" y="47" font-family="'Plus Jakarta Sans', 'Inter', system-ui, sans-serif" font-size="34" font-weight="700" letter-spacing="-0.02em" fill="#E6D8CF">
+    R<tspan fill="#D0B1A3">/</tspan>ornate
+  </text>
+</svg>

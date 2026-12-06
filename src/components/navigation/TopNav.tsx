@@ -92,7 +92,7 @@ export const TopNav = memo(function TopNav({ onOpenMobileMenu }: TopNavProps) {
   if (!user) return null;
 
   return (
-    <header className="sticky top-0 z-40 h-16 border-b border-[var(--th-border)] bg-[var(--th-nav-bg)]">
+    <header className="sticky top-0 z-40 shrink-0 h-16 min-h-16 border-b border-[var(--th-border)] bg-[var(--th-nav-bg)]">
       <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-3 px-3 sm:px-5">
         {/* Left: Mobile drawer + Brand + Home link */}
         <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
@@ -105,8 +105,8 @@ export const TopNav = memo(function TopNav({ onOpenMobileMenu }: TopNavProps) {
             <Menu className="h-5 w-5" />
           </button>
 
-          <Link to="/" className="shrink-0" aria-label="R/ornate Home">
-            <span className="sm:hidden">
+          <Link to="/" className="inline-flex shrink-0 items-center" aria-label="R/ornate Home">
+            <span className="inline-flex sm:hidden">
               <Logo compact />
             </span>
             <span className="hidden sm:inline-flex">
