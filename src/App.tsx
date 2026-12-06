@@ -7,8 +7,12 @@ import { AuthProvider, useAuth } from './hooks/useAuth';
 import { ForumMetaProvider } from './hooks/useForumMeta';
 import { ToastProvider } from './hooks/useToast';
 import { MainLayout } from './layouts/MainLayout';
+import { AccountDeletedPage } from './pages/AccountDeletedPage';
+import { AccountSettingsPage } from './pages/AccountSettingsPage';
 import { AdminPage } from './pages/AdminPage';
+import { ChangePasswordPage } from './pages/ChangePasswordPage';
 import { CreatePostPage } from './pages/CreatePostPage';
+import { DeleteAccountPage } from './pages/DeleteAccountPage';
 import { FeedPage } from './pages/FeedPage';
 import { InfoPage } from './pages/InfoPage';
 import { LoginPage } from './pages/LoginPage';
@@ -24,8 +28,9 @@ function getRouteOrder(pathname: string): number {
   if (pathname === '/admin') return 3;
   if (pathname.startsWith('/info/')) return 4;
   if (pathname.startsWith('/profile')) return 5;
-  if (pathname.startsWith('/post/')) return 6;
-  if (pathname.startsWith('/create') || pathname.startsWith('/edit/')) return 7;
+  if (pathname.startsWith('/settings')) return 6;
+  if (pathname.startsWith('/post/')) return 7;
+  if (pathname.startsWith('/create') || pathname.startsWith('/edit/')) return 8;
   return 0;
 }
 
@@ -61,10 +66,15 @@ function ProtectedShell() {
     return <Navigate to="/login" replace />;
   }
 
+  if (user.must_change_password && location.pathname !== '/settings/password') {
+    return <Navigate to="/settings/password" replace />;
+  }
+
   const hideRightSidebar =
     location.pathname.startsWith('/create') ||
     location.pathname.startsWith('/edit/') ||
-    location.pathname.startsWith('/admin');
+    location.pathname.startsWith('/admin') ||
+    location.pathname.startsWith('/settings');
 
   const pageVariants = getPageVariants(reducedMotion);
 
@@ -98,6 +108,7 @@ export function App() {
             <ForumMetaProvider>
               <Routes>
                 <Route path="/login" element={<LoginPage />} />
+                <Route path="/account-deleted" element={<AccountDeletedPage />} />
                 <Route element={<ProtectedShell />}>
                   <Route path="/" element={<FeedPage />} />
                   <Route path="/create" element={<CreatePostPage />} />
@@ -107,6 +118,9 @@ export function App() {
                   <Route path="/my-posts" element={<MyPostsPage />} />
                   <Route path="/profile" element={<ProfilePage />} />
                   <Route path="/profile/:username" element={<ProfilePage />} />
+                  <Route path="/settings" element={<AccountSettingsPage />} />
+                  <Route path="/settings/password" element={<ChangePasswordPage />} />
+                  <Route path="/settings/delete-account" element={<DeleteAccountPage />} />
                   <Route path="/info/:section" element={<InfoPage />} />
                   <Route path="/admin" element={<AdminPage />} />
                 </Route>

@@ -2,10 +2,13 @@ import { getSupabaseClient } from '../lib/supabase';
 import type { ForumRepository, PostQueryParams } from './forumRepository';
 import type {
   AdminMemberItem,
+  AdminMemberListParams,
+  AdminMemberListResponse,
   AdminOverview,
   AuthUser,
   Category,
   CommentItem,
+  DeletionJob,
   ForumMeta,
   MediaAttachment,
   NotificationItem,
@@ -25,6 +28,7 @@ interface RawProfileRow {
   bio: string;
   role: 'admin' | 'member';
   status: 'active' | 'pending' | 'suspended';
+  must_change_password?: boolean;
   created_at: string;
 }
 
@@ -50,7 +54,7 @@ interface RawPostRow {
 interface RawCommentRow {
   id: string;
   post_id: string;
-  author_id: string;
+  author_id: string | null;
   parent_comment_id: string | null;
   content: string;
   deleted_at: string | null;
@@ -74,8 +78,33 @@ function toAuthUser(row: RawProfileRow): AuthUser {
     bio: row.bio,
     role: row.role,
     status: row.status === 'suspended' ? 'suspended' : 'active',
+    must_change_password: Boolean(row.must_change_password),
     created_at: row.created_at,
   };
+}
+
+async function fetchSelfProfileRow(userId: string): Promise<RawProfileRow | null> {
+  const client = getSupabaseClient();
+  const full = await client
+    .from('profiles')
+    .select(
+      'id, username, display_name, avatar_url, avatar_color, bio, role, status, must_change_password, created_at'
+    )
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (!full.error) {
+    return (full.data as RawProfileRow | null) ?? null;
+  }
+
+  const fallback = await client
+    .from('profiles')
+    .select('id, username, display_name, avatar_url, avatar_color, bio, role, status, created_at')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (fallback.error || !fallback.data) return null;
+  return { ...(fallback.data as RawProfileRow), must_change_password: false };
 }
 
 function getSlugFromName(name: string): string {
@@ -310,23 +339,28 @@ async function hydrateComments(rawComments: RawCommentRow[], currentUserId: stri
     const author = unwrapOne(row.author);
     const votes = voteStats.get(row.id) || { upvotes: 0, downvotes: 0, score: 0, userVote: 0 as VoteValue };
     const isDeleted = Boolean(row.deleted_at);
+    const isDeletedAccount = !row.author_id || !author;
 
     return {
       id: row.id,
       postId: row.post_id,
       parentCommentId: row.parent_comment_id,
-      content: isDeleted ? '[Comment removed]' : row.content,
+      content: isDeleted
+        ? row.content.includes('deleted user')
+          ? row.content
+          : '[Comment removed]'
+        : row.content,
       isDeleted,
       isDemo: false,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       author: {
-        id: row.author_id,
-        username: author?.username || 'member',
-        displayName: author?.display_name || 'Community Member',
-        avatarUrl: author?.avatar_url || null,
-        avatarColor: author?.avatar_color || '#8E5E53',
-        role: author?.role || 'member',
+        id: isDeletedAccount ? 'deleted-user' : (row.author_id as string),
+        username: isDeletedAccount ? 'deleted' : author.username,
+        displayName: isDeletedAccount ? 'Deleted Member' : author.display_name,
+        avatarUrl: isDeletedAccount ? null : author.avatar_url,
+        avatarColor: isDeletedAccount ? '#8E5E53' : author.avatar_color,
+        role: isDeletedAccount ? 'member' : author.role,
         isDemo: false,
       },
       upvotes: votes.upvotes,
@@ -361,13 +395,8 @@ export class SupabaseForumRepository implements ForumRepository {
       throw new Error(error?.message || 'Invalid email or password.');
     }
 
-    const { data: profile, error: profErr } = await client
-      .from('profiles')
-      .select('id, username, display_name, avatar_url, avatar_color, bio, role, status, created_at')
-      .eq('id', data.user.id)
-      .maybeSingle();
-
-    if (profErr || !profile) {
+    const profile = await fetchSelfProfileRow(data.user.id);
+    if (!profile) {
       await client.auth.signOut();
       throw new Error('Member profile was not found. Contact a community administrator.');
     }
@@ -377,7 +406,7 @@ export class SupabaseForumRepository implements ForumRepository {
       throw new Error('Your account is suspended or pending approval. Contact a community administrator.');
     }
 
-    return toAuthUser(profile as RawProfileRow);
+    return toAuthUser(profile);
   }
 
   async logout(): Promise<void> {
@@ -393,18 +422,13 @@ export class SupabaseForumRepository implements ForumRepository {
       return null;
     }
 
-    const { data: profile, error: profErr } = await client
-      .from('profiles')
-      .select('id, username, display_name, avatar_url, avatar_color, bio, role, status, created_at')
-      .eq('id', sessionData.session.user.id)
-      .maybeSingle();
-
-    if (profErr || !profile || profile.status !== 'active') {
+    const profile = await fetchSelfProfileRow(sessionData.session.user.id);
+    if (!profile || profile.status !== 'active') {
       await client.auth.signOut();
       return null;
     }
 
-    return toAuthUser(profile as RawProfileRow);
+    return toAuthUser(profile);
   }
 
   async getForumMeta(): Promise<ForumMeta> {
@@ -1231,7 +1255,7 @@ export class SupabaseForumRepository implements ForumRepository {
       .from('notifications')
       .select(`
         id, type, reference_id, message, is_read, created_at,
-        actor:profiles!notifications_actor_id_fkey(username, display_name, avatar_color)
+        actor:profiles!notifications_actor_id_fkey(username, display_name, avatar_url, avatar_color)
       `)
       .eq('recipient_id', user.id)
       .order('created_at', { ascending: false })
@@ -1241,7 +1265,12 @@ export class SupabaseForumRepository implements ForumRepository {
 
     const notifications: NotificationItem[] = (data || []).map((n) => {
       const actor = unwrapOne(
-        n.actor as unknown as { username: string; display_name: string; avatar_color: string } | null
+        n.actor as unknown as {
+          username: string;
+          display_name: string;
+          avatar_url: string | null;
+          avatar_color: string;
+        } | null
       );
       return {
         id: n.id,
@@ -1252,6 +1281,7 @@ export class SupabaseForumRepository implements ForumRepository {
         createdAt: n.created_at,
         actorUsername: actor?.username || null,
         actorDisplayName: actor?.display_name || null,
+        actorAvatarUrl: actor?.avatar_url || null,
         actorAvatarColor: actor?.avatar_color || null,
       };
     });
@@ -1347,8 +1377,8 @@ export class SupabaseForumRepository implements ForumRepository {
           reason: r.reason,
           status: r.status,
           createdAt: r.created_at,
-          reporterUsername: reporter?.username || 'member',
-          reporterDisplayName: reporter?.display_name || 'Member',
+          reporterUsername: reporter?.username || 'deleted',
+          reporterDisplayName: reporter?.display_name || 'Deleted Member',
           targetPreview: isPost ? (post?.title ?? null) : (comment?.content ?? null),
           postId: isPost ? r.post_id : (comment?.post_id ?? null),
         };
@@ -1590,18 +1620,81 @@ export class SupabaseForumRepository implements ForumRepository {
   }
 
   async getAdminMembers(): Promise<AdminMemberItem[]> {
+    const res = await this.queryAdminMembers({ page: 1, pageSize: 50 });
+    return res.members;
+  }
+
+  async queryAdminMembers(params: AdminMemberListParams = {}): Promise<AdminMemberListResponse> {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
-    const res = await authorizedApiFetch('/api/admin/members');
-    const payload = (await res.json().catch(() => ({}))) as {
-      members?: AdminMemberItem[];
+    const query = new URLSearchParams();
+    if (params.search) query.set('search', params.search);
+    if (params.sort) query.set('sort', params.sort);
+    if (params.status) query.set('status', params.status);
+    if (params.page) query.set('page', String(params.page));
+    if (params.pageSize) query.set('pageSize', String(params.pageSize));
+
+    const res = await authorizedApiFetch(`/api/admin/members?${query.toString()}`);
+    const payload = (await res.json().catch(() => ({}))) as Partial<AdminMemberListResponse> & {
       error?: string;
     };
-    if (!res.ok || !payload.members) {
+    if (!res.ok || !payload.members || !payload.stats || !payload.pagination) {
       throw new Error(payload.error || 'Could not load members.');
     }
-    return payload.members;
+    return {
+      members: payload.members,
+      stats: payload.stats,
+      pagination: payload.pagination,
+    };
+  }
+
+  async checkUsernameAvailable(
+    username: string
+  ): Promise<{ available: boolean; normalized: string; message: string }> {
+    const user = await requireActiveSessionUser();
+    if (user.role !== 'admin') throw new Error('Administrator access required.');
+
+    const normalized = username.trim().toLowerCase();
+    const res = await authorizedApiFetch(
+      `/api/admin/members?checkUsername=${encodeURIComponent(normalized)}`
+    );
+    const payload = (await res.json().catch(() => ({}))) as {
+      available?: boolean;
+      normalized?: string;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(payload.error || 'Could not check username availability.');
+    }
+    return {
+      available: Boolean(payload.available),
+      normalized: payload.normalized || normalized,
+      message: payload.message || (payload.available ? 'Username available.' : 'Username unavailable.'),
+    };
+  }
+
+  async checkEmailAvailable(email: string): Promise<{ available: boolean; message: string }> {
+    const user = await requireActiveSessionUser();
+    if (user.role !== 'admin') throw new Error('Administrator access required.');
+
+    const normalized = email.trim().toLowerCase();
+    const res = await authorizedApiFetch(
+      `/api/admin/members?checkEmail=${encodeURIComponent(normalized)}`
+    );
+    const payload = (await res.json().catch(() => ({}))) as {
+      available?: boolean;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(payload.error || 'Could not verify email availability.');
+    }
+    return {
+      available: Boolean(payload.available),
+      message: payload.message || (payload.available ? 'Email available.' : 'Email unavailable.'),
+    };
   }
 
   async createMemberAccount(input: {
@@ -1609,7 +1702,8 @@ export class SupabaseForumRepository implements ForumRepository {
     password: string;
     username: string;
     displayName: string;
-    role?: 'admin' | 'member';
+    requirePasswordChange?: boolean;
+    avatarDataUrl?: string;
   }): Promise<AdminMemberItem> {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
@@ -1631,7 +1725,7 @@ export class SupabaseForumRepository implements ForumRepository {
 
   async updateMemberAccess(
     userId: string,
-    updates: { status?: 'active' | 'suspended'; role?: 'admin' | 'member' }
+    updates: { displayName?: string; status?: 'active' | 'suspended'; role?: 'admin' | 'member' }
   ): Promise<AdminMemberItem> {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
@@ -1639,7 +1733,7 @@ export class SupabaseForumRepository implements ForumRepository {
     const res = await authorizedApiFetch('/api/admin/members', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, ...updates }),
+      body: JSON.stringify({ userId, action: 'update_profile', ...updates }),
     });
     const payload = (await res.json().catch(() => ({}))) as {
       member?: AdminMemberItem;
@@ -1649,5 +1743,229 @@ export class SupabaseForumRepository implements ForumRepository {
       throw new Error(payload.error || 'Could not update member account.');
     }
     return payload.member;
+  }
+
+  async resetMemberPassword(
+    userId: string,
+    newPassword: string,
+    requirePasswordChange = true
+  ): Promise<AdminMemberItem> {
+    const user = await requireActiveSessionUser();
+    if (user.role !== 'admin') throw new Error('Administrator access required.');
+
+    const res = await authorizedApiFetch('/api/admin/members', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId,
+        action: 'reset_password',
+        newPassword,
+        requirePasswordChange,
+      }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      member?: AdminMemberItem;
+      error?: string;
+    };
+    if (!res.ok || !payload.member) {
+      throw new Error(payload.error || 'Could not reset member password.');
+    }
+    return payload.member;
+  }
+
+  async updateMemberAvatarByAdmin(userId: string, avatarDataUrl: string): Promise<AdminMemberItem> {
+    const user = await requireActiveSessionUser();
+    if (user.role !== 'admin') throw new Error('Administrator access required.');
+
+    const res = await authorizedApiFetch('/api/admin/members', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, action: 'update_avatar', avatarDataUrl }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      member?: AdminMemberItem;
+      error?: string;
+    };
+    if (!res.ok || !payload.member) {
+      throw new Error(payload.error || 'Could not update member avatar.');
+    }
+    return payload.member;
+  }
+
+  async removeMemberAvatarByAdmin(userId: string): Promise<AdminMemberItem> {
+    const user = await requireActiveSessionUser();
+    if (user.role !== 'admin') throw new Error('Administrator access required.');
+
+    const res = await authorizedApiFetch('/api/admin/members', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, action: 'remove_avatar' }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      member?: AdminMemberItem;
+      error?: string;
+    };
+    if (!res.ok || !payload.member) {
+      throw new Error(payload.error || 'Could not remove member avatar.');
+    }
+    return payload.member;
+  }
+
+  async startAdminMemberDeletion(
+    targetUserId: string,
+    confirmUsername: string
+  ): Promise<{ job: DeletionJob; targetUsername: string }> {
+    const user = await requireActiveSessionUser();
+    if (user.role !== 'admin') throw new Error('Administrator access required.');
+
+    const res = await authorizedApiFetch('/api/admin/members/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'start', targetUserId, confirmUsername }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      job?: DeletionJob;
+      targetUsername?: string;
+      error?: string;
+    };
+    if (!res.ok || !payload.job || !payload.targetUsername) {
+      throw new Error(payload.error || 'Could not start member deletion.');
+    }
+    return { job: payload.job, targetUsername: payload.targetUsername };
+  }
+
+  async advanceAdminMemberDeletion(jobId: string, targetUserId: string): Promise<DeletionJob> {
+    const user = await requireActiveSessionUser();
+    if (user.role !== 'admin') throw new Error('Administrator access required.');
+
+    const res = await authorizedApiFetch('/api/admin/members/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'advance', jobId, targetUserId }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      job?: DeletionJob;
+      error?: string;
+    };
+    if (!res.ok || !payload.job) {
+      throw new Error(payload.error || 'Could not advance member deletion.');
+    }
+    return payload.job;
+  }
+
+  async startAccountDeletion(
+    password: string,
+    confirmUsername: string
+  ): Promise<{ job: DeletionJob; jobToken: string }> {
+    await requireActiveSessionUser();
+    const token = await getValidAccessToken();
+    if (!token) throw new Error('Authentication required.');
+
+    const res = await fetch('/api/account/delete/start', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ password, confirmUsername }),
+    });
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      job?: DeletionJob;
+      jobToken?: string;
+      error?: string;
+    };
+    if (!res.ok || !payload.job || !payload.jobToken) {
+      throw new Error(payload.error || 'Could not initiate account deletion.');
+    }
+    return { job: payload.job, jobToken: payload.jobToken };
+  }
+
+  async advanceAccountDeletion(jobId: string, jobToken: string): Promise<DeletionJob> {
+    const res = await authorizedApiFetch('/api/account/delete/advance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobId, jobToken }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      job?: DeletionJob;
+      error?: string;
+    };
+    if (!res.ok || !payload.job) {
+      throw new Error(payload.error || 'Could not advance account deletion.');
+    }
+    return payload.job;
+  }
+
+  async getAccountDeletionStatus(jobId: string, jobToken: string): Promise<DeletionJob> {
+    const token = await getValidAccessToken().catch(() => null);
+    const headers: Record<string, string> = {
+      'X-Deletion-Job-Token': jobToken,
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const res = await fetch(`/api/account/delete/status?jobId=${encodeURIComponent(jobId)}`, {
+      credentials: 'include',
+      headers,
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      job?: DeletionJob;
+      error?: string;
+    };
+    if (!res.ok || !payload.job) {
+      throw new Error(payload.error || 'Could not retrieve deletion status.');
+    }
+    return payload.job;
+  }
+
+  async changeOwnPassword(currentPassword: string, newPassword: string): Promise<void> {
+    await requireActiveSessionUser();
+    const res = await authorizedApiFetch('/api/account/password-changed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as { email?: string; error?: string };
+    if (!res.ok || !payload.email) {
+      throw new Error(payload.error || 'Could not update password.');
+    }
+
+    const client = getSupabaseClient();
+    await client.auth.signInWithPassword({
+      email: payload.email,
+      password: newPassword,
+    });
+  }
+
+  async uploadAvatar(dataUrl: string): Promise<{ avatarUrl: string; avatarPath: string }> {
+    await requireActiveSessionUser();
+    const res = await authorizedApiFetch('/api/account/avatar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataUrl }),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      avatarUrl?: string;
+      avatarPath?: string;
+      error?: string;
+    };
+    if (!res.ok || !payload.avatarUrl || !payload.avatarPath) {
+      throw new Error(payload.error || 'Could not upload profile picture.');
+    }
+    return { avatarUrl: payload.avatarUrl, avatarPath: payload.avatarPath };
+  }
+
+  async removeAvatar(): Promise<void> {
+    await requireActiveSessionUser();
+    const res = await authorizedApiFetch('/api/account/avatar', {
+      method: 'DELETE',
+    });
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      throw new Error(payload.error || 'Could not remove profile picture.');
+    }
   }
 }

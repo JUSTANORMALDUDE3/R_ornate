@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Award, Calendar, Edit3, MessageSquare, FileText, Shield } from 'lucide-react';
+import { Award, Calendar, Edit3, MessageSquare, FileText, Settings, Shield } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { Avatar } from '../components/common/Avatar';
+import { AvatarCustomizer } from '../components/common/AvatarCustomizer';
 import { PostCard } from '../components/feed/PostCard';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -29,6 +30,7 @@ export function ProfilePage() {
   const [bio, setBio] = useState('');
   const [avatarColor, setAvatarColor] = useState('#8E5E53');
   const [saving, setSaving] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
 
   useEffect(() => {
     if (!targetUsername) return;
@@ -97,6 +99,65 @@ export function ProfilePage() {
     }
   }
 
+  async function handleUploadAvatar(dataUrl: string) {
+    if (!forumRepository.uploadAvatar) {
+      showToast('Profile picture upload is available when connected to Supabase.', 'info');
+      return;
+    }
+
+    setAvatarUploading(true);
+    try {
+      const { avatarUrl } = await forumRepository.uploadAvatar(dataUrl);
+      if (user) {
+        setUser({ ...user, avatar_url: avatarUrl });
+      }
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              profile: {
+                ...prev.profile,
+                avatarUrl,
+              },
+            }
+          : null
+      );
+      showToast('Profile picture updated.', 'success');
+    } catch (err) {
+      showToast((err as Error).message || 'Could not update profile picture.', 'error');
+    } finally {
+      setAvatarUploading(false);
+    }
+  }
+
+  async function handleRemoveAvatar() {
+    if (!forumRepository.removeAvatar) return;
+
+    setAvatarUploading(true);
+    try {
+      await forumRepository.removeAvatar();
+      if (user) {
+        setUser({ ...user, avatar_url: null });
+      }
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              profile: {
+                ...prev.profile,
+                avatarUrl: null,
+              },
+            }
+          : null
+      );
+      showToast('Profile picture removed.', 'success');
+    } catch (err) {
+      showToast((err as Error).message || 'Could not remove profile picture.', 'error');
+    } finally {
+      setAvatarUploading(false);
+    }
+  }
+
   return (
       <div className="space-y-4">
         {loading ? (
@@ -152,14 +213,23 @@ export function ProfilePage() {
                 </div>
 
                 {isOwnProfile && (
-                  <button
-                    type="button"
-                    onClick={() => setEditing((prev) => !prev)}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--th-border)] bg-[var(--th-surface-soft)] px-4 py-2 text-xs font-semibold text-[var(--th-text-primary)] hover:bg-[var(--th-surface-hover)]"
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                    {editing ? 'Close Editor' : 'Edit Profile'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setEditing((prev) => !prev)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--th-border)] bg-[var(--th-surface-soft)] px-4 py-2 text-xs font-semibold text-[var(--th-text-primary)] hover:bg-[var(--th-surface-hover)]"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      {editing ? 'Close Editor' : 'Edit Profile'}
+                    </button>
+                    <Link
+                      to="/settings"
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--th-border)] bg-[var(--th-surface-soft)] px-4 py-2 text-xs font-semibold text-[var(--th-text-primary)] hover:bg-[var(--th-surface-hover)]"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-[var(--th-accent)]" />
+                      Account Settings
+                    </Link>
+                  </div>
                 )}
               </div>
 
@@ -194,6 +264,20 @@ export function ProfilePage() {
                   onSubmit={handleSaveProfile}
                   className="mt-5 space-y-4 border-t border-[var(--th-border)] pt-5"
                 >
+                  <div className="rounded-2xl border border-[var(--th-border)] bg-[var(--th-surface-soft)]/70 p-4">
+                    <label className="mb-3 block text-center text-xs font-semibold text-[var(--th-text-secondary)] uppercase">
+                      Profile Picture
+                    </label>
+                    <AvatarCustomizer
+                      displayName={displayName || data.profile.displayName}
+                      username={data.profile.username}
+                      imageUrl={data.profile.avatarUrl}
+                      avatarColor={avatarColor}
+                      busy={avatarUploading}
+                      onCroppedChange={(dataUrl) => void handleUploadAvatar(dataUrl)}
+                      onRemove={data.profile.avatarUrl ? () => void handleRemoveAvatar() : undefined}
+                    />
+                  </div>
                   <div>
                     <label className="block text-xs font-semibold text-[var(--th-text-secondary)] uppercase">
                       Display Name

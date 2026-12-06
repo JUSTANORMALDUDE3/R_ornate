@@ -1,9 +1,12 @@
 import type {
   AdminMemberItem,
+  AdminMemberListParams,
+  AdminMemberListResponse,
   AdminOverview,
   AuthUser,
   Category,
   CommentItem,
+  DeletionJob,
   FeedSort,
   ForumMeta,
   MediaAttachment,
@@ -50,6 +53,16 @@ export interface ForumRepository {
   syncMediaSession?(): Promise<void>;
   clearMediaSession?(): Promise<void>;
 
+  // Avatar & Password Security
+  uploadAvatar?(dataUrl: string): Promise<{ avatarUrl: string; avatarPath: string }>;
+  removeAvatar?(): Promise<void>;
+  changeOwnPassword?(currentPassword: string, newPassword: string): Promise<void>;
+
+  // Account Deletion
+  startAccountDeletion?(password: string, confirmUsername: string): Promise<{ job: DeletionJob; jobToken: string }>;
+  advanceAccountDeletion?(jobId: string, jobToken: string): Promise<DeletionJob>;
+  getAccountDeletionStatus?(jobId: string, jobToken: string): Promise<DeletionJob>;
+
   // Comments
   getComments(postId: string): Promise<CommentItem[]>;
   createComment(postId: string, content: string, parentCommentId?: string | null): Promise<CommentItem>;
@@ -67,20 +80,36 @@ export interface ForumRepository {
   markNotificationRead(id: string): Promise<void>;
   markAllNotificationsRead(): Promise<void>;
 
-  // Admin
+  // Admin User Management
   getAdminOverview(): Promise<AdminOverview>;
   getAdminMembers?(): Promise<AdminMemberItem[]>;
+  queryAdminMembers?(params?: AdminMemberListParams): Promise<AdminMemberListResponse>;
+  checkUsernameAvailable?(username: string): Promise<{ available: boolean; normalized: string; message: string }>;
+  checkEmailAvailable?(email: string): Promise<{ available: boolean; message: string }>;
   createMemberAccount?(input: {
     email: string;
     password: string;
     username: string;
     displayName: string;
-    role?: 'admin' | 'member';
+    requirePasswordChange?: boolean;
+    avatarDataUrl?: string;
   }): Promise<AdminMemberItem>;
   updateMemberAccess?(
     userId: string,
-    updates: { status?: 'active' | 'suspended'; role?: 'admin' | 'member' }
+    updates: { displayName?: string; status?: 'active' | 'suspended'; role?: 'admin' | 'member' }
   ): Promise<AdminMemberItem>;
+  resetMemberPassword?(
+    userId: string,
+    newPassword: string,
+    requirePasswordChange?: boolean
+  ): Promise<AdminMemberItem>;
+  updateMemberAvatarByAdmin?(userId: string, avatarDataUrl: string): Promise<AdminMemberItem>;
+  removeMemberAvatarByAdmin?(userId: string): Promise<AdminMemberItem>;
+  startAdminMemberDeletion?(
+    targetUserId: string,
+    confirmUsername: string
+  ): Promise<{ job: DeletionJob; targetUsername: string }>;
+  advanceAdminMemberDeletion?(jobId: string, targetUserId: string): Promise<DeletionJob>;
   togglePinPost(postId: string, isPinned?: boolean): Promise<{ isPinned: boolean }>;
   toggleLockPost(postId: string, isLocked?: boolean): Promise<{ isLocked: boolean }>;
   createCategory(name: string, description: string): Promise<Category>;

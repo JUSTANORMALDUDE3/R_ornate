@@ -10,6 +10,7 @@ import {
   Menu,
   Plus,
   Search,
+  Settings,
   Shield,
   User,
   X,
@@ -234,6 +235,14 @@ export const TopNav = memo(function TopNav({ onOpenMobileMenu }: TopNavProps) {
                   >
                     <User className="h-4 w-4 text-[var(--th-text-secondary)]" />
                     Profile
+                  </Link>
+                  <Link
+                    to="/settings"
+                    onClick={() => setUserMenuOpen(false)}
+                    className="flex items-center gap-2.5 px-4 py-2 text-sm text-[var(--th-text-primary)] hover:bg-[var(--th-surface-hover)]"
+                  >
+                    <Settings className="h-4 w-4 text-[var(--th-text-secondary)]" />
+                    Settings
                   </Link>
                   <Link
                     to="/my-posts"

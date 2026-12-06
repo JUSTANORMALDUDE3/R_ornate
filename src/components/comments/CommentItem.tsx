@@ -136,18 +136,30 @@ export function CommentItem({
         {/* Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--th-text-secondary)]">
-            <Link
-              to={`/profile/${comment.author.username}`}
-              className="inline-flex items-center gap-1.5 font-medium text-[var(--th-text-primary)] hover:text-[var(--th-accent)]"
-            >
-              <Avatar
-                name={comment.author.displayName}
-                color={comment.author.avatarColor}
-                imageUrl={comment.author.avatarUrl}
-                size="xs"
-              />
-              <span>{comment.author.displayName}</span>
-            </Link>
+            {comment.author.id === 'deleted-user' ? (
+              <span className="inline-flex items-center gap-1.5 font-medium text-[var(--th-text-secondary)]">
+                <Avatar
+                  name={comment.author.displayName}
+                  color={comment.author.avatarColor}
+                  imageUrl={null}
+                  size="xs"
+                />
+                <span>{comment.author.displayName}</span>
+              </span>
+            ) : (
+              <Link
+                to={`/profile/${comment.author.username}`}
+                className="inline-flex items-center gap-1.5 font-medium text-[var(--th-text-primary)] hover:text-[var(--th-accent)]"
+              >
+                <Avatar
+                  name={comment.author.displayName}
+                  color={comment.author.avatarColor}
+                  imageUrl={comment.author.avatarUrl}
+                  size="xs"
+                />
+                <span>{comment.author.displayName}</span>
+              </Link>
+            )}
 
             {comment.author.role === 'admin' && (
               <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--th-badge-bg)] border border-[var(--th-border)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--th-text-primary)]">

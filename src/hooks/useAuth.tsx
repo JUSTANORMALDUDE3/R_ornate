@@ -8,6 +8,7 @@ interface AuthContextValue {
   loading: boolean;
   login: (identifier: string, password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
+  clearClientSession: () => Promise<void>;
   refreshUser: () => Promise<void>;
   setUser: (user: AuthUser | null) => void;
 }
@@ -64,8 +65,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
+  const clearClientSession = useCallback(async () => {
+    await forumRepository.clearMediaSession?.();
+    if (isSupabaseConfigured()) {
+      await getSupabaseClient().auth.signOut({ scope: 'local' }).catch(() => undefined);
+    }
+    setUser(null);
+  }, []);
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refreshUser, setUser }}>
+    <AuthContext.Provider
+      value={{ user, loading, login, logout, clearClientSession, refreshUser, setUser }}
+    >
       {children}
     </AuthContext.Provider>
   );

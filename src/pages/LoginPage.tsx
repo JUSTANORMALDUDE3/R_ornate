@@ -130,8 +130,8 @@ export function LoginPage() {
           </motion.button>
 
           {useEmailAuth && (
-            <p className="pt-1 text-center text-xs text-[var(--th-text-muted)]">
-              Private community — member accounts are created by administrators.
+            <p className="pt-1 text-center text-xs leading-relaxed text-[var(--th-text-muted)]">
+              R/ornate is an invitation-based community. Contact your community administrator if you need an account.
             </p>
           )}
         </form>

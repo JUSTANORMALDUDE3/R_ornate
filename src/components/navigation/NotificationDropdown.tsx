@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { getDropdownVariants } from '../../animations';
 import { useForumMeta } from '../../hooks/useForumMeta';
 import { formatRelativeTime } from '../../utils/time';
+import { Avatar } from '../common/Avatar';
 
 interface NotificationDropdownProps {
   onClose: () => void;
@@ -69,11 +70,25 @@ export function NotificationDropdown({ onClose }: NotificationDropdownProps) {
                 n.isRead ? 'opacity-75' : 'bg-[var(--th-surface-soft)]'
               }`}
             >
-              <span
-                className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-                  n.isRead ? 'bg-transparent' : 'bg-[var(--th-accent)]'
-                }`}
-              />
+              {n.actorDisplayName ? (
+                <div className="relative shrink-0">
+                  <Avatar
+                    name={n.actorDisplayName}
+                    color={n.actorAvatarColor || undefined}
+                    imageUrl={n.actorAvatarUrl}
+                    size="sm"
+                  />
+                  {!n.isRead && (
+                    <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-[#E6D8CF] ring-2 ring-[var(--th-surface-elevated)]" />
+                  )}
+                </div>
+              ) : (
+                <span
+                  className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                    n.isRead ? 'bg-transparent' : 'bg-[var(--th-accent)]'
+                  }`}
+                />
+              )}
               <div className="min-w-0 flex-1">
                 <p className="text-sm leading-snug text-[var(--th-text-primary)]">{n.message}</p>
                 <p className="mt-1 text-xs text-[var(--th-text-secondary)]">

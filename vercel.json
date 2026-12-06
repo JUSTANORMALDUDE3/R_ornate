@@ -20,7 +20,7 @@
       ]
     },
     {
-      "source": "/api/(admin/.*|media/session|media/init-upload|media/complete|media/upload|health)",
+      "source": "/api/(admin/.*|account/delete/.*|account/avatar|account/password-changed|media/session|media/init-upload|media/complete|media/upload|health)",
       "headers": [
         { "key": "Cache-Control", "value": "no-store" }
       ]

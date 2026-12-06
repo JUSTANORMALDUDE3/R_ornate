@@ -12,6 +12,7 @@ export interface AuthUser {
   bio: string;
   role: UserRole;
   status: AccountStatus;
+  must_change_password?: boolean;
   created_at: string;
 }
 
@@ -97,6 +98,7 @@ export interface NotificationItem {
   createdAt: string;
   actorUsername: string | null;
   actorDisplayName: string | null;
+  actorAvatarUrl?: string | null;
   actorAvatarColor: string | null;
 }
 
@@ -173,8 +175,33 @@ export interface AdminMemberItem {
   avatarColor: string;
   role: UserRole;
   status: 'active' | 'pending' | 'suspended';
+  mustChangePassword?: boolean;
   createdAt: string;
   lastSignInAt: string | null;
+}
+
+export interface AdminMemberListParams {
+  search?: string;
+  sort?: 'newest' | 'oldest' | 'alpha';
+  status?: 'all' | 'active' | 'suspended';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface AdminMemberListResponse {
+  members: AdminMemberItem[];
+  stats: {
+    total: number;
+    active: number;
+    suspended: number;
+    recent7d: number;
+  };
+  pagination: {
+    page: number;
+    pageSize: number;
+    totalFiltered: number;
+    totalPages: number;
+  };
 }
 
 export interface AdminOverview {
@@ -200,4 +227,26 @@ export interface PostInput {
   linkUrl: string | null;
   mediaAttachmentIds?: string[];
   isDraft: boolean;
+}
+
+export type DeletionStageState = 'pending' | 'active' | 'completed' | 'failed';
+
+export interface DeletionStageInfo {
+  step: number;
+  label: string;
+  state: DeletionStageState;
+}
+
+export interface DeletionJob {
+  id: string;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  currentStage: number;
+  completedStages: number;
+  totalStages: number;
+  progressPercent: number;
+  stageLabel: string;
+  stages: DeletionStageInfo[];
+  errorCode: string | null;
+  errorMessage: string | null;
+  completedAt: string | null;
 }
