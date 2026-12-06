@@ -1,0 +1,12 @@
+# R/ornate — Supabase Edge Functions Configuration
+# Each function verifies Supabase Auth JWTs and active member/admin roles in code
+# via auth.getUser(token), avoiding gateway ES256/HS256 signing-key mismatches.
+
+[functions.admin-members]
+verify_jwt = false
+
+[functions.account-actions]
+verify_jwt = false
+
+[functions.media-drive]
+verify_jwt = false

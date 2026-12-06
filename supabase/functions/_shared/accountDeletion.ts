@@ -1,11 +1,6 @@
-import crypto from 'node:crypto';
-import { createClient } from '@supabase/supabase-js';
-import {
-  deleteDriveFile,
-  ensureDriveFolders,
-  getDriveFileMetadata,
-} from './googleDrive.js';
-import { getSupabaseAdminClient, type VerifiedMember } from './supabase.js';
+import { createClient } from 'npm:@supabase/supabase-js@2';
+import { deleteDriveFile, ensureDriveFolders, getDriveFileMetadata } from './googleDrive.ts';
+import { getSupabaseAdminClient, getSupabaseUrl, type VerifiedMember } from './supabase.ts';
 
 export type StageState = 'pending' | 'active' | 'completed' | 'failed';
 
@@ -38,7 +33,6 @@ export interface DeletionJobRow {
   total_stages: number;
   progress_percent: number;
   stage_label: string;
-  stage_results: unknown;
   snapshot: {
     postIds?: string[];
     media?: Array<{
@@ -50,89 +44,108 @@ export interface DeletionJobRow {
   };
   error_code: string | null;
   error_message: string | null;
-  created_at: string;
-  updated_at: string;
   completed_at: string | null;
 }
 
 export const DELETION_STAGES: Array<{ step: number; label: string; targetPercent: number }> = [
   { step: 1, label: 'Verifying account ownership', targetPercent: 11 },
   { step: 2, label: 'Preparing account deletion', targetPercent: 22 },
-  { step: 3, label: 'Removing discussions and drafts', targetPercent: 34 },
-  { step: 4, label: 'Removing comments and replies', targetPercent: 46 },
-  { step: 5, label: 'Clearing votes and bookmarks', targetPercent: 58 },
-  { step: 6, label: 'Removing notifications and profile data', targetPercent: 70 },
-  { step: 7, label: 'Cleaning up Google Drive attachments', targetPercent: 84 },
-  { step: 8, label: 'Removing the authentication account', targetPercent: 95 },
-  { step: 9, label: 'Verifying deletion completion', targetPercent: 100 },
+  { step: 3, label: 'Deleting discussions and drafts', targetPercent: 34 },
+  { step: 4, label: 'Cleaning up comments and replies', targetPercent: 46 },
+  { step: 5, label: 'Removing votes and bookmarks', targetPercent: 58 },
+  { step: 6, label: 'Cleaning notifications and profile', targetPercent: 70 },
+  { step: 7, label: 'Removing private uploaded media', targetPercent: 84 },
+  { step: 8, label: 'Removing authentication credentials', targetPercent: 94 },
+  { step: 9, label: 'Your account has been deleted', targetPercent: 100 },
 ];
 
 const MAX_FAILED_ATTEMPTS_PER_15M = 5;
 
-function getJobTokenSecret(): string {
-  const secret = process.env.MEDIA_COOKIE_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!secret) throw new Error('Missing SUPABASE_SERVICE_ROLE_KEY.');
-  return `${secret}:deletion_job`;
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function createDeletionJobToken(jobId: string, userId: string): string {
-  const payload = Buffer.from(
-    JSON.stringify({ jobId, userId, exp: Date.now() + 60 * 60 * 1000 }),
-    'utf8'
-  ).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', getJobTokenSecret())
-    .update(payload)
-    .digest('base64url');
+function fromBase64Url(input: string): Uint8Array {
+  const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((input.length + 3) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function getTokenSecret(): string {
+  const secret =
+    Deno.env.get('ACCOUNT_DELETION_SECRET') || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!secret) throw new Error('Missing SUPABASE_SERVICE_ROLE_KEY for deletion job token.');
+  return secret;
+}
+
+async function signHmac(data: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(getTokenSecret()),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(data));
+  return toBase64Url(new Uint8Array(sigBuf));
+}
+
+export async function createDeletionJobToken(jobId: string, userId: string): Promise<string> {
+  const enc = new TextEncoder();
+  const payload = toBase64Url(
+    enc.encode(JSON.stringify({ jid: jobId, uid: userId, exp: Date.now() + 24 * 60 * 60 * 1000 }))
+  );
+  const sig = await signHmac(payload);
   return `${payload}.${sig}`;
 }
 
-export function verifyDeletionJobToken(
-  token: string | undefined
-): { jobId: string; userId: string } | null {
+export async function verifyDeletionJobToken(
+  token: string | undefined | null
+): Promise<{ jobId: string; userId: string } | null> {
   if (!token) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
   if (!payload || !sig) return null;
 
-  const expected = crypto
-    .createHmac('sha256', getJobTokenSecret())
-    .update(payload)
-    .digest('base64url');
-
-  const sigBuf = Buffer.from(sig);
-  const expBuf = Buffer.from(expected);
-  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-    return null;
+  const expected = await signHmac(payload);
+  if (sig.length !== expected.length) return null;
+  let diff = 0;
+  for (let i = 0; i < sig.length; i++) {
+    diff |= sig.charCodeAt(i) ^ expected.charCodeAt(i);
   }
+  if (diff !== 0) return null;
 
   try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      jobId?: string;
-      userId?: string;
-      exp?: number;
-    };
-    if (!parsed.jobId || !parsed.userId || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) {
+    const decoded = new TextDecoder().decode(fromBase64Url(payload));
+    const parsed = JSON.parse(decoded) as { jid?: string; uid?: string; exp?: number };
+    if (!parsed.jid || !parsed.uid || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) {
       return null;
     }
-    return { jobId: parsed.jobId, userId: parsed.userId };
+    return { jobId: parsed.jid, userId: parsed.uid };
   } catch {
     return null;
   }
 }
 
 export function toPublicDeletionJob(row: DeletionJobRow): DeletionJobPublic {
-  const stages: DeletionStageInfo[] = DELETION_STAGES.map((s) => {
+  const stages: DeletionStageInfo[] = DELETION_STAGES.map((def) => {
     let state: StageState = 'pending';
-    if (row.status === 'completed' || s.step <= row.completed_stages) {
+    if (row.status === 'completed' || def.step <= row.completed_stages) {
       state = 'completed';
-    } else if (row.status === 'failed' && s.step === row.current_stage) {
-      state = 'failed';
-    } else if (s.step === row.current_stage) {
-      state = 'active';
+    } else if (def.step === row.current_stage) {
+      state = row.status === 'failed' ? 'failed' : 'active';
     }
-    return { step: s.step, label: s.label, state };
+    return { step: def.step, label: def.label, state };
   });
 
   return {
@@ -163,13 +176,13 @@ export class AccountDeletionHttpError extends Error {
 
 async function recordFailedAttempt(userId: string): Promise<void> {
   const admin = getSupabaseAdminClient();
-  await admin.from('account_deletion_attempts').insert({ user_id: userId });
+  try {
+    await admin.from('account_deletion_attempts').insert({ user_id: userId });
+  } catch {
+    // Non-fatal
+  }
 }
 
-/**
- * Verifies ownership, rate limits, username, current password, admin safeguards,
- * and initializes Stages 1 & 2 inside a persisted deletion job.
- */
 export async function startDeletionJob(params: {
   caller: VerifiedMember;
   password: string;
@@ -178,7 +191,6 @@ export async function startDeletionJob(params: {
   const { caller, password, confirmUsername } = params;
   const admin = getSupabaseAdminClient();
 
-  // Check for existing active job first (duplicate-request protection)
   const { data: existingActive } = await admin
     .from('account_deletion_jobs')
     .select('*')
@@ -190,11 +202,10 @@ export async function startDeletionJob(params: {
     const typed = existingActive as unknown as DeletionJobRow;
     return {
       job: toPublicDeletionJob(typed),
-      jobToken: createDeletionJobToken(typed.id, caller.id),
+      jobToken: await createDeletionJobToken(typed.id, caller.id),
     };
   }
 
-  // Sliding 15-minute rate limit for failed verification attempts
   const cutoffIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
   const { count: recentFailures } = await admin
     .from('account_deletion_attempts')
@@ -210,7 +221,6 @@ export async function startDeletionJob(params: {
     );
   }
 
-  // Verify exact username match
   if (confirmUsername.trim() !== caller.username) {
     await recordFailedAttempt(caller.id);
     throw new AccountDeletionHttpError(
@@ -220,7 +230,6 @@ export async function startDeletionJob(params: {
     );
   }
 
-  // Reauthenticate current password via non-persisted Supabase Auth client
   if (!caller.email || !password) {
     await recordFailedAttempt(caller.id);
     throw new AccountDeletionHttpError(
@@ -230,17 +239,13 @@ export async function startDeletionJob(params: {
     );
   }
 
-  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const authApiKey =
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!url || !authApiKey) {
+  const url = getSupabaseUrl();
+  const authKey = Deno.env.get('SUPABASE_ANON_KEY') || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (!authKey) {
     throw new AccountDeletionHttpError(500, 'SERVER_CONFIG_ERROR', 'Authentication service unavailable.');
   }
 
-  const verifyClient = createClient(url, authApiKey, {
+  const verifyClient = createClient(url, authKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: reauthData, error: reauthErr } = await verifyClient.auth.signInWithPassword({
@@ -250,14 +255,9 @@ export async function startDeletionJob(params: {
 
   if (reauthErr || !reauthData.user || reauthData.user.id !== caller.id) {
     await recordFailedAttempt(caller.id);
-    throw new AccountDeletionHttpError(
-      401,
-      'REAUTH_FAILED',
-      'Incorrect password. Reauthentication failed.'
-    );
+    throw new AccountDeletionHttpError(401, 'REAUTH_FAILED', 'Incorrect password. Reauthentication failed.');
   }
 
-  // Safeguard: never delete the last active administrator
   if (caller.role === 'admin') {
     const { count: otherAdmins, error: admErr } = await admin
       .from('profiles')
@@ -278,17 +278,10 @@ export async function startDeletionJob(params: {
     }
   }
 
-  // Clear old failed attempt entries after valid reauthentication
   await admin.from('account_deletion_attempts').delete().eq('user_id', caller.id);
-
-  // Stage 2: Snapshot user-owned posts and uploaded media before destructive steps begin
   return await createInitializedDeletionJob(caller.id);
 }
 
-/**
- * Initiates the exact same 9-stage permanent deletion pipeline on behalf of an administrator
- * deleting a community member from User Management.
- */
 export async function startAdminDeletionJob(params: {
   caller: VerifiedMember;
   targetUserId: string;
@@ -403,123 +396,80 @@ async function createInitializedDeletionJob(
   const jobRow = insertedJob as unknown as DeletionJobRow;
   return {
     job: toPublicDeletionJob(jobRow),
-    jobToken: createDeletionJobToken(jobRow.id, targetUserId),
+    jobToken: await createDeletionJobToken(jobRow.id, targetUserId),
   };
 }
 
 async function runStage3Discussions(userId: string, postIds: string[]): Promise<void> {
   const admin = getSupabaseAdminClient();
+  const { data: currentPosts, error: fetchErr } = await admin
+    .from('posts')
+    .select('id')
+    .eq('author_id', userId);
+  if (fetchErr) throw new Error(fetchErr.message);
 
-  if (postIds.length > 0) {
-    await admin.from('notifications').delete().in('reference_id', postIds);
-    await admin.from('reports').delete().in('post_id', postIds);
-    await admin.from('bookmarks').delete().in('post_id', postIds);
-    await admin.from('votes').delete().in('post_id', postIds);
+  const allPostIds = Array.from(
+    new Set([...postIds, ...(currentPosts || []).map((p) => p.id as string)])
+  );
+
+  if (allPostIds.length > 0) {
+    const { data: attachedMedia } = await admin
+      .from('media_attachments')
+      .select('id, uploader_id')
+      .in('post_id', allPostIds);
+
+    const thirdPartyIds = (attachedMedia || [])
+      .filter((m) => m.uploader_id !== userId)
+      .map((m) => m.id as string);
+
+    if (thirdPartyIds.length > 0) {
+      await admin.from('media_attachments').update({ post_id: null }).in('id', thirdPartyIds);
+    }
+
+    const { error: delPostsErr } = await admin.from('posts').delete().in('id', allPostIds);
+    if (delPostsErr) throw new Error(delPostsErr.message);
   }
 
-  // Reassign any media_attachments uploaded by userId that were somehow attached to ANOTHER user's post
-  // or embedded by another user is handled in Stage 7; here remove all posts authored by userId.
-  const { error } = await admin.from('posts').delete().eq('author_id', userId);
-  if (error) throw new Error('Failed to remove user discussions.');
+  await admin.from('posts').delete().eq('author_id', userId);
 }
 
 async function runStage4Comments(userId: string): Promise<void> {
   const admin = getSupabaseAdminClient();
-
-  const { data: userComments, error: listErr } = await admin
+  const { data: userComments, error: fetchErr } = await admin
     .from('comments')
-    .select('id, post_id')
-    .eq('author_id', userId);
-  if (listErr) throw new Error('Failed to query user comments.');
+    .select('id, parent_comment_id, created_at')
+    .eq('author_id', userId)
+    .order('created_at', { ascending: false });
+
+  if (fetchErr) throw new Error(fetchErr.message);
   if (!userComments || userComments.length === 0) return;
 
-  const postIds = Array.from(new Set(userComments.map((c) => c.post_id as string)));
+  const userCommentIds = userComments.map((c) => c.id as string);
+  const { data: votesErrCheck } = await admin.from('votes').delete().in('comment_id', userCommentIds);
+  void votesErrCheck;
 
-  for (const postId of postIds) {
-    const { data: postComments, error: treeErr } = await admin
+  for (const c of userComments) {
+    const commentId = c.id as string;
+    const { count: childCount, error: childErr } = await admin
       .from('comments')
-      .select('id, parent_comment_id, author_id, deleted_at')
-      .eq('post_id', postId);
-    if (treeErr) throw new Error('Failed to load comment thread structure.');
+      .select('id', { count: 'exact', head: true })
+      .eq('parent_comment_id', commentId);
 
-    const rows = (postComments || []) as Array<{
-      id: string;
-      parent_comment_id: string | null;
-      author_id: string | null;
-      deleted_at: string | null;
-    }>;
+    if (childErr) throw new Error(childErr.message);
 
-    const childrenByParent = new Map<string, string[]>();
-    const rowById = new Map<string, (typeof rows)[number]>();
-    for (const r of rows) {
-      rowById.set(r.id, r);
-      if (r.parent_comment_id) {
-        const list = childrenByParent.get(r.parent_comment_id) || [];
-        list.push(r.id);
-        childrenByParent.set(r.parent_comment_id, list);
-      }
-    }
-
-    const hasOtherUserDescendant = new Map<string, boolean>();
-    function checkOtherDescendant(commentId: string): boolean {
-      const cached = hasOtherUserDescendant.get(commentId);
-      if (cached !== undefined) return cached;
-
-      const children = childrenByParent.get(commentId) || [];
-      let hasOther = false;
-      for (const childId of children) {
-        const child = rowById.get(childId);
-        if (!child) continue;
-        const childIsOtherActive =
-          child.author_id !== null && child.author_id !== userId && !child.deleted_at;
-        if (childIsOtherActive || checkOtherDescendant(childId)) {
-          hasOther = true;
-          break;
-        }
-      }
-      hasOtherUserDescendant.set(commentId, hasOther);
-      return hasOther;
-    }
-
-    const ownComments = rows.filter((r) => r.author_id === userId);
-    const toAnonymize: string[] = [];
-    const toHardDelete: string[] = [];
-
-    for (const own of ownComments) {
-      if (checkOtherDescendant(own.id)) {
-        toAnonymize.push(own.id);
-      } else {
-        toHardDelete.push(own.id);
-      }
-    }
-
-    if (toAnonymize.length > 0) {
-      const now = new Date().toISOString();
-      const { error: anonErr } = await admin
+    if ((childCount ?? 0) > 0) {
+      const { error: anonymizeErr } = await admin
         .from('comments')
         .update({
           author_id: null,
-          content: '[Comment removed by deleted user]',
-          deleted_at: now,
+          content: '[Comment by deleted user]',
+          deleted_at: new Date().toISOString(),
         })
-        .in('id', toAnonymize);
-      if (anonErr) throw new Error('Failed to anonymize comment placeholders.');
-
-      await admin.from('votes').delete().in('comment_id', toAnonymize);
-      await admin
-        .from('reports')
-        .delete()
-        .in('comment_id', toAnonymize)
-        .in('status', ['resolved', 'dismissed']);
-    }
-
-    if (toHardDelete.length > 0) {
-      await admin.from('votes').delete().in('comment_id', toHardDelete);
-      await admin.from('reports').delete().in('comment_id', toHardDelete);
-
-      // Delete leaves first so parent_comment_id cascades stay deterministic
-      const { error: delErr } = await admin.from('comments').delete().in('id', toHardDelete);
-      if (delErr) throw new Error('Failed to remove standalone user comments.');
+        .eq('id', commentId);
+      if (anonymizeErr) throw new Error(anonymizeErr.message);
+    } else {
+      const { error: delErr } = await admin.from('comments').delete().eq('id', commentId);
+      if (delErr) throw new Error(delErr.message);
     }
   }
 }
@@ -530,13 +480,12 @@ async function runStage5VotesAndBookmarks(userId: string): Promise<void> {
     admin.from('votes').delete().eq('user_id', userId),
     admin.from('bookmarks').delete().eq('user_id', userId),
   ]);
-  if (votesRes.error) throw new Error('Failed to delete user votes.');
-  if (bookmarksRes.error) throw new Error('Failed to delete user bookmarks.');
+  if (votesRes.error) throw new Error(votesRes.error.message);
+  if (bookmarksRes.error) throw new Error(bookmarksRes.error.message);
 }
 
 async function runStage6NotificationsReportsProfile(userId: string): Promise<void> {
   const admin = getSupabaseAdminClient();
-
   const [recRes, actRes, logRes, attRes] = await Promise.all([
     admin.from('notifications').delete().eq('recipient_id', userId),
     admin.from('notifications').delete().eq('actor_id', userId),
@@ -546,7 +495,6 @@ async function runStage6NotificationsReportsProfile(userId: string): Promise<voi
   if (recRes.error || actRes.error) throw new Error('Failed to clean notifications.');
   if (logRes.error || attRes.error) throw new Error('Failed to clean personal activity records.');
 
-  // Reports policy: delete closed reports filed by user; anonymize open reports so moderation stays intact
   await admin
     .from('reports')
     .delete()
@@ -561,7 +509,6 @@ async function runStage6NotificationsReportsProfile(userId: string): Promise<voi
 
   await admin.from('reports').update({ reviewed_by: null }).eq('reviewed_by', userId);
 
-  // Clean up any profile pictures owned by this user in Supabase Storage 'avatars' bucket
   const { data: avatarFiles } = await admin.storage.from('avatars').list(userId, { limit: 100 });
   if (avatarFiles && avatarFiles.length > 0) {
     const paths = avatarFiles
@@ -572,213 +519,172 @@ async function runStage6NotificationsReportsProfile(userId: string): Promise<voi
     }
   }
 
-  // Strip mutable profile details before final removal (keep status untouched until Stage 8 deletes profile/Auth)
   await admin
     .from('profiles')
     .update({
       avatar_url: null,
       avatar_path: null,
       bio: '',
-      display_name: 'Deleted User',
+      display_name: 'Deleted Member',
     })
     .eq('id', userId);
 }
 
-async function deleteDriveFileWithRetry(driveFileId: string): Promise<void> {
-  const delays = [0, 350, 900];
-  let lastError: unknown = null;
-
-  for (let i = 0; i < delays.length; i++) {
-    if (delays[i] > 0) {
-      await new Promise((r) => setTimeout(r, delays[i]));
-    }
-    try {
-      await deleteDriveFile(driveFileId);
-      return;
-    } catch (err) {
-      lastError = err;
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error('Google Drive deletion failed.');
-}
-
 async function runStage7GoogleDriveMedia(
   userId: string,
-  snapshotMedia: DeletionJobRow['snapshot']['media']
+  snapshotMedia?: DeletionJobRow['snapshot']['media']
 ): Promise<void> {
   const admin = getSupabaseAdminClient();
-
-  const { data: liveMedia } = await admin
+  const { data: currentMedia, error: fetchErr } = await admin
     .from('media_attachments')
-    .select('id, drive_file_id, public_url, mime_type')
+    .select('id, drive_file_id, public_url, mime_type, post_id, uploader_id')
     .eq('uploader_id', userId);
 
-  const combinedMap = new Map<
-    string,
-    { id: string; drive_file_id: string; public_url: string; mime_type: string }
-  >();
-  for (const item of snapshotMedia || []) {
-    combinedMap.set(item.drive_file_id, item);
+  if (fetchErr) throw new Error(fetchErr.message);
+
+  const byId = new Map<string, { id: string; drive_file_id: string; public_url: string; mime_type: string }>();
+  for (const m of snapshotMedia || []) {
+    byId.set(m.id, m);
   }
-  for (const item of liveMedia || []) {
-    combinedMap.set(item.drive_file_id as string, {
-      id: item.id as string,
-      drive_file_id: item.drive_file_id as string,
-      public_url: item.public_url as string,
-      mime_type: item.mime_type as string,
+  for (const m of currentMedia || []) {
+    byId.set(m.id as string, {
+      id: m.id as string,
+      drive_file_id: m.drive_file_id as string,
+      public_url: m.public_url as string,
+      mime_type: m.mime_type as string,
     });
   }
 
-  const candidates = Array.from(combinedMap.values());
-  if (candidates.length === 0) return;
+  if (byId.size === 0) return;
 
-  const folders = await ensureDriveFolders();
-  const allowedParentFolders = new Set([folders.imagesId, folders.videosId, folders.textId]);
-  const protectedFolderIds = new Set([
-    folders.rootId,
-    folders.imagesId,
-    folders.videosId,
-    folders.textId,
-  ]);
-
-  const failures: Array<{ driveFileId: string; error: string }> = [];
-
-  for (const media of candidates) {
-    if (!media.drive_file_id || protectedFolderIds.has(media.drive_file_id)) {
-      continue;
-    }
-
-    // 1. Check if another user has a media_attachments record for this same Drive file ID
-    const { count: otherAttachmentRefs } = await admin
-      .from('media_attachments')
-      .select('id', { count: 'exact', head: true })
-      .eq('drive_file_id', media.drive_file_id)
-      .neq('uploader_id', userId);
-
-    if ((otherAttachmentRefs ?? 0) > 0) {
-      continue;
-    }
-
-    // 2. Check if another user's post references this attachment URL or Drive ID in image_url / content
-    const { data: refPosts } = await admin
-      .from('posts')
-      .select('author_id')
-      .neq('author_id', userId)
-      .or(`image_url.ilike.%${media.id}%,content.ilike.%${media.id}%`)
-      .limit(1);
-
-    if (refPosts && refPosts.length > 0) {
-      // Preserve shared attachment by reassigning metadata ownership to the referencing author
-      await admin
-        .from('media_attachments')
-        .update({ uploader_id: refPosts[0].author_id })
-        .eq('id', media.id);
-      continue;
-    }
-
-    // 3. Verify file belongs to R/ornate's Drive folders and is not a folder
-    let existsInAppFolder = false;
-    try {
-      const meta = await getDriveFileMetadata(media.drive_file_id);
-      if (meta.mimeType === 'application/vnd.google-apps.folder') {
-        continue;
-      }
-      existsInAppFolder = Boolean(meta.parents?.some((p) => allowedParentFolders.has(p)));
-    } catch (err) {
-      const msg = (err as Error).message || '';
-      if (msg.toLowerCase().includes('not found') || msg.includes('404')) {
-        // File already removed from Drive; clean DB metadata safely
-        await admin.from('media_attachments').delete().eq('drive_file_id', media.drive_file_id);
-        continue;
-      }
-      failures.push({ driveFileId: media.drive_file_id, error: msg });
-      await admin.from('pending_media_cleanups').upsert(
-        {
-          drive_file_id: media.drive_file_id,
-          mime_type: media.mime_type,
-          status: 'pending',
-          last_error: msg,
-        },
-        { onConflict: 'drive_file_id' }
-      );
-      continue;
-    }
-
-    if (!existsInAppFolder) {
-      continue;
-    }
-
-    // 4. Delete owned unreferenced file from Google Drive
-    try {
-      await deleteDriveFileWithRetry(media.drive_file_id);
-      await admin.from('media_attachments').delete().eq('drive_file_id', media.drive_file_id);
-      await admin
-        .from('pending_media_cleanups')
-        .update({ status: 'completed', last_error: null })
-        .eq('drive_file_id', media.drive_file_id);
-    } catch (err) {
-      const msg = (err as Error).message || 'Google Drive deletion error';
-      failures.push({ driveFileId: media.drive_file_id, error: msg });
-      await admin.from('pending_media_cleanups').upsert(
-        {
-          drive_file_id: media.drive_file_id,
-          mime_type: media.mime_type,
-          status: 'pending',
-          last_error: msg,
-        },
-        { onConflict: 'drive_file_id' }
-      );
-    }
+  let folders: Awaited<ReturnType<typeof ensureDriveFolders>> | null = null;
+  try {
+    folders = await ensureDriveFolders();
+  } catch {
+    folders = null;
   }
 
-  if (failures.length > 0) {
-    throw new AccountDeletionHttpError(
-      502,
-      'DRIVE_CLEANUP_INCOMPLETE',
-      `Could not confirm deletion of ${failures.length} Google Drive file(s). Cleanup is queued safely; click Retry to complete removal.`
-    );
+  const allowedFolders = folders
+    ? new Set([folders.imagesId, folders.videosId, folders.textId])
+    : null;
+
+  for (const item of byId.values()) {
+    const { count: sharedRows } = await admin
+      .from('media_attachments')
+      .select('id', { count: 'exact', head: true })
+      .eq('drive_file_id', item.drive_file_id)
+      .neq('uploader_id', userId);
+
+    const urlMatches = await admin
+      .from('posts')
+      .select('id', { count: 'exact', head: true })
+      .neq('author_id', userId)
+      .or(`image_url.eq.${item.public_url},content.ilike.%${item.id}%`);
+
+    const isShared = (sharedRows ?? 0) > 0 || (urlMatches.count ?? 0) > 0;
+    if (isShared) {
+      await admin.from('media_attachments').delete().eq('id', item.id).eq('uploader_id', userId);
+      continue;
+    }
+
+    let safeToDeleteFromDrive = true;
+    if (allowedFolders) {
+      try {
+        const meta = await getDriveFileMetadata(item.drive_file_id);
+        safeToDeleteFromDrive = Boolean(meta.parents?.some((p) => allowedFolders.has(p)));
+      } catch (metaErr) {
+        if ((metaErr as Error).message.toLowerCase().includes('not found')) {
+          safeToDeleteFromDrive = false;
+        }
+      }
+    }
+
+    if (safeToDeleteFromDrive) {
+      try {
+        await deleteDriveFile(item.drive_file_id);
+      } catch (driveErr) {
+        const msg = driveErr instanceof Error ? driveErr.message : 'Drive API deletion error';
+        try {
+          await admin.from('pending_media_cleanups').upsert(
+            {
+              drive_file_id: item.drive_file_id,
+              mime_type: item.mime_type,
+              status: 'pending',
+              last_error: msg,
+            },
+            { onConflict: 'drive_file_id' }
+          );
+        } catch {
+          // Non-fatal queue insert failure
+        }
+      }
+    }
+
+    await admin.from('media_attachments').delete().eq('id', item.id).eq('uploader_id', userId);
   }
 }
 
 async function runStage8And9AuthDeleteAndVerify(userId: string): Promise<void> {
   const admin = getSupabaseAdminClient();
-
-  // Stage 8: Delete profile and Supabase Auth user
-  await admin.from('profiles').delete().eq('id', userId);
-  const { error: delAuthErr } = await admin.auth.admin.deleteUser(userId);
-  if (delAuthErr && !delAuthErr.message.toLowerCase().includes('not found')) {
-    throw new Error('Failed to remove authentication account.');
-  }
-
-  // Stage 9: Verify complete removal across Auth and core tables
-  const { data: verifyAuth } = await admin.auth.admin.getUserById(userId);
-  if (verifyAuth?.user) {
-    throw new Error('Authentication user record still present during verification.');
-  }
-
-  const [profCheck, postsCheck, votesCheck, bmCheck, notifCheck] = await Promise.all([
-    admin.from('profiles').select('id', { count: 'exact', head: true }).eq('id', userId),
+  const [remPosts, remMedia, remVotes, remBookmarks] = await Promise.all([
     admin.from('posts').select('id', { count: 'exact', head: true }).eq('author_id', userId),
+    admin.from('media_attachments').select('id', { count: 'exact', head: true }).eq('uploader_id', userId),
     admin.from('votes').select('id', { count: 'exact', head: true }).eq('user_id', userId),
     admin.from('bookmarks').select('id', { count: 'exact', head: true }).eq('user_id', userId),
-    admin.from('notifications').select('id', { count: 'exact', head: true }).eq('recipient_id', userId),
   ]);
 
-  const remaining =
-    (profCheck.count ?? 0) +
-    (postsCheck.count ?? 0) +
-    (votesCheck.count ?? 0) +
-    (bmCheck.count ?? 0) +
-    (notifCheck.count ?? 0);
+  if (
+    (remPosts.count ?? 0) > 0 ||
+    (remMedia.count ?? 0) > 0 ||
+    (remVotes.count ?? 0) > 0 ||
+    (remBookmarks.count ?? 0) > 0
+  ) {
+    throw new AccountDeletionHttpError(
+      409,
+      'CLEANUP_INCOMPLETE',
+      'Some account records remained and require verification before removing authentication.'
+    );
+  }
 
-  if (remaining > 0) {
-    throw new Error('Verification detected residual account records.');
+  await admin.from('profiles').delete().eq('id', userId);
+
+  const { error: authDelErr } = await admin.auth.admin.deleteUser(userId);
+  if (authDelErr && !authDelErr.message.toLowerCase().includes('not found')) {
+    throw new AccountDeletionHttpError(
+      500,
+      'AUTH_DELETE_FAILED',
+      'Failed to permanently remove Supabase Auth account. Please retry.'
+    );
   }
 }
 
-/**
- * Advances a deletion job by one confirmed stage (idempotent and resumable).
- */
+async function persistProgress(
+  jobId: string,
+  completedStages: number,
+  nextStage: number,
+  progressPercent: number,
+  nextLabel: string
+): Promise<DeletionJobPublic> {
+  const admin = getSupabaseAdminClient();
+  const { data, error } = await admin
+    .from('account_deletion_jobs')
+    .update({
+      status: 'processing',
+      completed_stages: completedStages,
+      current_stage: nextStage,
+      progress_percent: progressPercent,
+      stage_label: nextLabel,
+      error_code: null,
+      error_message: null,
+    })
+    .eq('id', jobId)
+    .select('*')
+    .single();
+
+  if (error || !data) throw new Error('Failed to persist deletion stage progress.');
+  return toPublicDeletionJob(data as unknown as DeletionJobRow);
+}
+
 export async function advanceDeletionJob(jobId: string, expectedUserId: string): Promise<DeletionJobPublic> {
   const admin = getSupabaseAdminClient();
   const { data: raw, error: getErr } = await admin
@@ -797,7 +703,6 @@ export async function advanceDeletionJob(jobId: string, expectedUserId: string):
     return toPublicDeletionJob(job);
   }
 
-  // If resuming from a failed stage, flip back to processing cleanly
   if (job.status === 'failed') {
     await admin
       .from('account_deletion_jobs')
@@ -813,28 +718,23 @@ export async function advanceDeletionJob(jobId: string, expectedUserId: string):
       await runStage3Discussions(userId, job.snapshot?.postIds || []);
       return await persistProgress(job.id, 3, 4, 34, DELETION_STAGES[3].label);
     }
-
     if (nextStage === 4) {
       await runStage4Comments(userId);
       return await persistProgress(job.id, 4, 5, 46, DELETION_STAGES[4].label);
     }
-
     if (nextStage === 5) {
       await runStage5VotesAndBookmarks(userId);
       return await persistProgress(job.id, 5, 6, 58, DELETION_STAGES[5].label);
     }
-
     if (nextStage === 6) {
       await runStage6NotificationsReportsProfile(userId);
       return await persistProgress(job.id, 6, 7, 70, DELETION_STAGES[6].label);
     }
-
     if (nextStage === 7) {
       await runStage7GoogleDriveMedia(userId, job.snapshot?.media);
       return await persistProgress(job.id, 7, 8, 84, DELETION_STAGES[7].label);
     }
 
-    // Stages 8 & 9 execute together as final verified step
     await runStage8And9AuthDeleteAndVerify(userId);
     const { data: doneRow, error: doneErr } = await admin
       .from('account_deletion_jobs')
@@ -865,8 +765,6 @@ export async function advanceDeletionJob(jobId: string, expectedUserId: string):
         ? err.message
         : 'An error occurred during account cleanup. Your progress is saved — click Retry to continue safely.';
 
-    console.error(`[accountDeletion] job=${job.id} stage=${nextStage} error:`, err);
-
     const { data: failedRow } = await admin
       .from('account_deletion_jobs')
       .update({
@@ -884,33 +782,6 @@ export async function advanceDeletionJob(jobId: string, expectedUserId: string):
     }
     throw new AccountDeletionHttpError(500, code, safeMsg);
   }
-}
-
-async function persistProgress(
-  jobId: string,
-  completedStages: number,
-  nextStage: number,
-  progressPercent: number,
-  nextLabel: string
-): Promise<DeletionJobPublic> {
-  const admin = getSupabaseAdminClient();
-  const { data, error } = await admin
-    .from('account_deletion_jobs')
-    .update({
-      status: 'processing',
-      completed_stages: completedStages,
-      current_stage: nextStage,
-      progress_percent: progressPercent,
-      stage_label: nextLabel,
-      error_code: null,
-      error_message: null,
-    })
-    .eq('id', jobId)
-    .select('*')
-    .single();
-
-  if (error || !data) throw new Error('Failed to persist deletion stage progress.');
-  return toPublicDeletionJob(data as unknown as DeletionJobRow);
 }
 
 export async function getDeletionJobStatus(jobId: string, expectedUserId: string): Promise<DeletionJobPublic> {

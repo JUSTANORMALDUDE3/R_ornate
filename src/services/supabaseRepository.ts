@@ -1,4 +1,4 @@
-import { getSupabaseClient } from '../lib/supabase';
+import { getSupabaseClient, getSupabaseConfig } from '../lib/supabase';
 import type { ForumRepository, PostQueryParams } from './forumRepository';
 import type {
   AdminMemberItem,
@@ -149,6 +149,40 @@ async function authorizedApiFetch(path: string, init: RequestInit = {}): Promise
     return fetch(path, {
       ...init,
       credentials: 'include',
+      headers,
+    });
+  };
+
+  let res = await send(token);
+  if (res.status === 401) {
+    const refreshedToken = await getValidAccessToken(true);
+    if (refreshedToken && refreshedToken !== token) {
+      token = refreshedToken;
+      res = await send(token);
+    }
+  }
+
+  return res;
+}
+
+async function edgeFunctionFetch(
+  functionName: 'admin-members' | 'account-actions' | 'media-drive',
+  query = '',
+  init: RequestInit = {}
+): Promise<Response> {
+  const { url, anonKey } = getSupabaseConfig();
+  let token = await getValidAccessToken();
+  if (!token) {
+    throw new Error('Authentication required.');
+  }
+
+  const targetUrl = `${url}/functions/v1/${functionName}${query}`;
+  const send = (accessToken: string) => {
+    const headers = new Headers(init.headers);
+    headers.set('apikey', anonKey);
+    headers.set('Authorization', `Bearer ${accessToken}`);
+    return fetch(targetUrl, {
+      ...init,
       headers,
     });
   };
@@ -820,7 +854,7 @@ export class SupabaseForumRepository implements ForumRepository {
 
   async uploadImage(dataUrl: string): Promise<{ url: string }> {
     await requireActiveSessionUser();
-    const response = await authorizedApiFetch('/api/media/upload', {
+    const response = await edgeFunctionFetch('media-drive', '?action=upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ dataUrl }),
@@ -836,7 +870,7 @@ export class SupabaseForumRepository implements ForumRepository {
   async uploadMedia(file: File, onProgress?: (percent: number) => void): Promise<MediaAttachment> {
     await requireActiveSessionUser();
     const mimeType = file.type || 'application/octet-stream';
-    const initRes = await authorizedApiFetch('/api/media/init-upload', {
+    const initRes = await edgeFunctionFetch('media-drive', '?action=init-upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -883,7 +917,7 @@ export class SupabaseForumRepository implements ForumRepository {
       xhr.send(file);
     });
 
-    const completeRes = await authorizedApiFetch('/api/media/complete', {
+    const completeRes = await edgeFunctionFetch('media-drive', '?action=complete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -907,7 +941,7 @@ export class SupabaseForumRepository implements ForumRepository {
 
   async deleteMedia(mediaId: string): Promise<void> {
     await requireActiveSessionUser();
-    const res = await authorizedApiFetch(`/api/media/${encodeURIComponent(mediaId)}`, {
+    const res = await edgeFunctionFetch('media-drive', `?id=${encodeURIComponent(mediaId)}`, {
       method: 'DELETE',
     });
     if (!res.ok) {
@@ -1635,7 +1669,8 @@ export class SupabaseForumRepository implements ForumRepository {
     if (params.page) query.set('page', String(params.page));
     if (params.pageSize) query.set('pageSize', String(params.pageSize));
 
-    const res = await authorizedApiFetch(`/api/admin/members?${query.toString()}`);
+    const queryStr = query.toString();
+    const res = await edgeFunctionFetch('admin-members', queryStr ? `?${queryStr}` : '');
     const payload = (await res.json().catch(() => ({}))) as Partial<AdminMemberListResponse> & {
       error?: string;
     };
@@ -1656,8 +1691,9 @@ export class SupabaseForumRepository implements ForumRepository {
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
     const normalized = username.trim().toLowerCase();
-    const res = await authorizedApiFetch(
-      `/api/admin/members?checkUsername=${encodeURIComponent(normalized)}`
+    const res = await edgeFunctionFetch(
+      'admin-members',
+      `?checkUsername=${encodeURIComponent(normalized)}`
     );
     const payload = (await res.json().catch(() => ({}))) as {
       available?: boolean;
@@ -1680,8 +1716,9 @@ export class SupabaseForumRepository implements ForumRepository {
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
     const normalized = email.trim().toLowerCase();
-    const res = await authorizedApiFetch(
-      `/api/admin/members?checkEmail=${encodeURIComponent(normalized)}`
+    const res = await edgeFunctionFetch(
+      'admin-members',
+      `?checkEmail=${encodeURIComponent(normalized)}`
     );
     const payload = (await res.json().catch(() => ({}))) as {
       available?: boolean;
@@ -1708,7 +1745,7 @@ export class SupabaseForumRepository implements ForumRepository {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
-    const res = await authorizedApiFetch('/api/admin/members', {
+    const res = await edgeFunctionFetch('admin-members', '', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
@@ -1730,7 +1767,7 @@ export class SupabaseForumRepository implements ForumRepository {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
-    const res = await authorizedApiFetch('/api/admin/members', {
+    const res = await edgeFunctionFetch('admin-members', '', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, action: 'update_profile', ...updates }),
@@ -1753,7 +1790,7 @@ export class SupabaseForumRepository implements ForumRepository {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
-    const res = await authorizedApiFetch('/api/admin/members', {
+    const res = await edgeFunctionFetch('admin-members', '', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1777,7 +1814,7 @@ export class SupabaseForumRepository implements ForumRepository {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
-    const res = await authorizedApiFetch('/api/admin/members', {
+    const res = await edgeFunctionFetch('admin-members', '', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, action: 'update_avatar', avatarDataUrl }),
@@ -1796,7 +1833,7 @@ export class SupabaseForumRepository implements ForumRepository {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
-    const res = await authorizedApiFetch('/api/admin/members', {
+    const res = await edgeFunctionFetch('admin-members', '', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, action: 'remove_avatar' }),
@@ -1818,10 +1855,10 @@ export class SupabaseForumRepository implements ForumRepository {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
-    const res = await authorizedApiFetch('/api/admin/members/delete', {
+    const res = await edgeFunctionFetch('admin-members', '', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'start', targetUserId, confirmUsername }),
+      body: JSON.stringify({ action: 'delete_start', targetUserId, confirmUsername }),
     });
     const payload = (await res.json().catch(() => ({}))) as {
       job?: DeletionJob;
@@ -1838,10 +1875,10 @@ export class SupabaseForumRepository implements ForumRepository {
     const user = await requireActiveSessionUser();
     if (user.role !== 'admin') throw new Error('Administrator access required.');
 
-    const res = await authorizedApiFetch('/api/admin/members/delete', {
+    const res = await edgeFunctionFetch('admin-members', '', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'advance', jobId, targetUserId }),
+      body: JSON.stringify({ action: 'delete_advance', jobId, targetUserId }),
     });
     const payload = (await res.json().catch(() => ({}))) as {
       job?: DeletionJob;
@@ -1858,16 +1895,9 @@ export class SupabaseForumRepository implements ForumRepository {
     confirmUsername: string
   ): Promise<{ job: DeletionJob; jobToken: string }> {
     await requireActiveSessionUser();
-    const token = await getValidAccessToken();
-    if (!token) throw new Error('Authentication required.');
-
-    const res = await fetch('/api/account/delete/start', {
+    const res = await edgeFunctionFetch('account-actions', '?action=delete-start', {
       method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password, confirmUsername }),
     });
 
@@ -1883,7 +1913,7 @@ export class SupabaseForumRepository implements ForumRepository {
   }
 
   async advanceAccountDeletion(jobId: string, jobToken: string): Promise<DeletionJob> {
-    const res = await authorizedApiFetch('/api/account/delete/advance', {
+    const res = await edgeFunctionFetch('account-actions', '?action=delete-advance', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jobId, jobToken }),
@@ -1895,22 +1925,27 @@ export class SupabaseForumRepository implements ForumRepository {
     if (!res.ok || !payload.job) {
       throw new Error(payload.error || 'Could not advance account deletion.');
     }
+    if (payload.job.status === 'completed') {
+      await this.clearMediaSession().catch(() => undefined);
+    }
     return payload.job;
   }
 
   async getAccountDeletionStatus(jobId: string, jobToken: string): Promise<DeletionJob> {
+    const { url, anonKey } = getSupabaseConfig();
     const token = await getValidAccessToken().catch(() => null);
     const headers: Record<string, string> = {
+      apikey: anonKey,
       'X-Deletion-Job-Token': jobToken,
     };
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
 
-    const res = await fetch(`/api/account/delete/status?jobId=${encodeURIComponent(jobId)}`, {
-      credentials: 'include',
-      headers,
-    });
+    const res = await fetch(
+      `${url}/functions/v1/account-actions?action=delete-status&jobId=${encodeURIComponent(jobId)}`,
+      { headers }
+    );
     const payload = (await res.json().catch(() => ({}))) as {
       job?: DeletionJob;
       error?: string;
@@ -1923,7 +1958,7 @@ export class SupabaseForumRepository implements ForumRepository {
 
   async changeOwnPassword(currentPassword: string, newPassword: string): Promise<void> {
     await requireActiveSessionUser();
-    const res = await authorizedApiFetch('/api/account/password-changed', {
+    const res = await edgeFunctionFetch('account-actions', '?action=password-changed', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ currentPassword, newPassword }),
@@ -1942,7 +1977,7 @@ export class SupabaseForumRepository implements ForumRepository {
 
   async uploadAvatar(dataUrl: string): Promise<{ avatarUrl: string; avatarPath: string }> {
     await requireActiveSessionUser();
-    const res = await authorizedApiFetch('/api/account/avatar', {
+    const res = await edgeFunctionFetch('account-actions', '?action=avatar', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ dataUrl }),
@@ -1960,7 +1995,7 @@ export class SupabaseForumRepository implements ForumRepository {
 
   async removeAvatar(): Promise<void> {
     await requireActiveSessionUser();
-    const res = await authorizedApiFetch('/api/account/avatar', {
+    const res = await edgeFunctionFetch('account-actions', '?action=avatar', {
       method: 'DELETE',
     });
     const payload = (await res.json().catch(() => ({}))) as { error?: string };

@@ -1,12 +1,16 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  AccountDeletionHttpError,
+  advanceDeletionJob,
+  startAdminDeletionJob,
+} from '../_shared/accountDeletion.ts';
 import {
   AvatarValidationError,
   parseAvatarDataUrl,
   removeAvatarForUser,
   uploadAvatarForUser,
-} from '../_lib/avatarStorage.js';
-import { readJsonBody, sendError, sendJson } from '../_lib/http.js';
-import { getSupabaseAdminClient, verifyActiveMemberRequest } from '../_lib/supabase.js';
+} from '../_shared/avatarStorage.ts';
+import { errorResponse, handleCors, jsonResponse } from '../_shared/cors.ts';
+import { getSupabaseAdminClient, verifyActiveMemberRequest } from '../_shared/supabase.ts';
 
 const RESERVED_USERNAMES = new Set([
   'admin',
@@ -24,34 +28,10 @@ const RESERVED_USERNAMES = new Set([
 const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9_.-]*[a-z0-9])?$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-interface CreateMemberBody {
-  email?: string;
-  password?: string;
-  username?: string;
-  displayName?: string;
-  requirePasswordChange?: boolean;
-  avatarDataUrl?: string;
-}
-
-interface UpdateMemberBody {
-  userId?: string;
-  action?: 'update_profile' | 'reset_password' | 'update_avatar' | 'remove_avatar';
-  displayName?: string;
-  status?: 'active' | 'suspended';
-  role?: 'admin' | 'member';
-  newPassword?: string;
-  requirePasswordChange?: boolean;
-  avatarDataUrl?: string;
-}
-
 function validateUsernameFormat(raw: string): { valid: boolean; normalized: string; message: string } {
   const normalized = raw.trim().toLowerCase();
   if (normalized.length < 3 || normalized.length > 28) {
-    return {
-      valid: false,
-      normalized,
-      message: 'Username must be 3–28 characters.',
-    };
+    return { valid: false, normalized, message: 'Username must be 3–28 characters.' };
   }
   if (!USERNAME_PATTERN.test(normalized)) {
     return {
@@ -61,11 +41,7 @@ function validateUsernameFormat(raw: string): { valid: boolean; normalized: stri
     };
   }
   if (RESERVED_USERNAMES.has(normalized)) {
-    return {
-      valid: false,
-      normalized,
-      message: 'That username is reserved.',
-    };
+    return { valid: false, normalized, message: 'That username is reserved.' };
   }
   return { valid: true, normalized, message: 'Username available.' };
 }
@@ -95,7 +71,7 @@ async function enforceAdminRateLimit(adminId: string, action: string, maxPer15m 
   try {
     await admin.from('admin_action_attempts').insert({ admin_id: adminId, action });
   } catch {
-    // Allow execution if audit/rate table has not been migrated yet.
+    // Allow execution if audit table is unavailable
   }
 }
 
@@ -133,9 +109,7 @@ async function fetchProfilesWithOptionalFlags() {
     )
     .order('created_at', { ascending: false });
 
-  if (!first.error) {
-    return first.data || [];
-  }
+  if (!first.error) return first.data || [];
 
   const fallback = await admin
     .from('profiles')
@@ -188,32 +162,28 @@ async function loadMemberSummaryById(userId: string) {
   };
 }
 
-export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+Deno.serve(async (req: Request) => {
+  const cors = handleCors(req);
+  if (cors) return cors;
+
   try {
     const caller = await verifyActiveMemberRequest(req);
-    if (!caller) {
-      sendError(res, 401, 'Authentication required.');
-      return;
-    }
-    if (caller.role !== 'admin') {
-      sendError(res, 403, 'Administrator access required.');
-      return;
-    }
+    if (!caller) return errorResponse(401, 'Authentication required.');
+    if (caller.role !== 'admin') return errorResponse(403, 'Administrator access required.');
 
     const admin = getSupabaseAdminClient();
-    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    const reqUrl = new URL(req.url);
 
     if (req.method === 'GET') {
       const checkUsername = reqUrl.searchParams.get('checkUsername');
       if (checkUsername !== null) {
         const format = validateUsernameFormat(checkUsername);
         if (!format.valid) {
-          sendJson(res, 200, {
+          return jsonResponse({
             available: false,
             normalized: format.normalized,
             message: format.message,
           });
-          return;
         }
 
         const { data: existing, error } = await admin
@@ -222,36 +192,26 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           .ilike('username', format.normalized)
           .maybeSingle();
 
-        if (error) {
-          sendError(res, 500, 'Unable to verify username availability.');
-          return;
-        }
-
-        sendJson(res, 200, {
+        if (error) return errorResponse(500, 'Unable to verify username availability.');
+        return jsonResponse({
           available: !existing,
           normalized: format.normalized,
           message: existing ? 'Username already taken.' : 'Username available.',
         });
-        return;
       }
 
       const checkEmail = reqUrl.searchParams.get('checkEmail');
       if (checkEmail !== null) {
         const email = checkEmail.trim().toLowerCase();
         if (!EMAIL_PATTERN.test(email)) {
-          sendJson(res, 200, {
-            available: false,
-            message: 'Enter a valid email address.',
-          });
-          return;
+          return jsonResponse({ available: false, message: 'Enter a valid email address.' });
         }
         const authUsers = await fetchAllAuthUsers();
         const taken = authUsers.some((u) => (u.email || '').toLowerCase() === email);
-        sendJson(res, 200, {
+        return jsonResponse({
           available: !taken,
           message: taken ? 'Email is already registered.' : 'Email available.',
         });
-        return;
       }
 
       const [profileRows, authUsers] = await Promise.all([
@@ -321,10 +281,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
       const clampedPage = Math.min(page, totalPages);
       const start = (clampedPage - 1) * pageSize;
-      const pagedMembers = filtered.slice(start, start + pageSize);
 
-      sendJson(res, 200, {
-        members: pagedMembers,
+      return jsonResponse({
+        members: filtered.slice(start, start + pageSize),
         stats,
         pagination: {
           page: clampedPage,
@@ -333,13 +292,46 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           totalPages,
         },
       });
-      return;
     }
 
     if (req.method === 'POST') {
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+
+      // Handle admin-initiated 9-stage deletion actions
+      if (body.action === 'delete_start') {
+        const targetUserId = typeof body.targetUserId === 'string' ? body.targetUserId.trim() : '';
+        const confirmUsername = typeof body.confirmUsername === 'string' ? body.confirmUsername : '';
+        const started = await startAdminDeletionJob({ caller, targetUserId, confirmUsername });
+        return jsonResponse({ job: started.job, targetUsername: started.targetUsername });
+      }
+
+      if (body.action === 'delete_advance') {
+        const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : '';
+        const targetUserId = typeof body.targetUserId === 'string' ? body.targetUserId.trim() : '';
+        if (!jobId || !targetUserId || targetUserId === caller.id) {
+          return errorResponse(400, 'Missing deletion job details.');
+        }
+
+        const job = await advanceDeletionJob(jobId, targetUserId);
+        if (job.status === 'completed') {
+          try {
+            await admin.from('activity_logs').insert({
+              actor_id: caller.id,
+              action: 'member_deleted_by_admin',
+              target_type: 'profile',
+              target_id: targetUserId,
+              metadata: {},
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
+        return jsonResponse({ job });
+      }
+
+      // Create New Member (strictly member role)
       await enforceAdminRateLimit(caller.id, 'create_member', 25);
 
-      const body = await readJsonBody<CreateMemberBody>(req, 3 * 1024 * 1024);
       const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
       const password = typeof body.password === 'string' ? body.password : '';
       const rawUsername = typeof body.username === 'string' ? body.username : '';
@@ -350,34 +342,25 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           ? body.avatarDataUrl.trim()
           : null;
 
-      // Always assign standard member role on account creation (admin escalation is prohibited here).
       const enforcedRole = 'member' as const;
 
       const usernameCheck = validateUsernameFormat(rawUsername);
-      if (!usernameCheck.valid) {
-        sendError(res, 400, usernameCheck.message);
-        return;
-      }
+      if (!usernameCheck.valid) return errorResponse(400, usernameCheck.message);
       const username = usernameCheck.normalized;
 
       if (displayName.length < 2 || displayName.length > 50) {
-        sendError(res, 400, 'Display name must be between 2 and 50 characters.');
-        return;
+        return errorResponse(400, 'Display name must be between 2 and 50 characters.');
       }
       if (!EMAIL_PATTERN.test(email)) {
-        sendError(res, 400, 'Please enter a valid email address.');
-        return;
+        return errorResponse(400, 'Please enter a valid email address.');
       }
       if (!isStrongPassword(password)) {
-        sendError(
-          res,
+        return errorResponse(
           400,
           'Password must be at least 8 characters and include a letter and a number or symbol.'
         );
-        return;
       }
 
-      // Validate avatar before creating Auth user so invalid images never leave partial state
       const parsedAvatar = avatarDataUrl ? parseAvatarDataUrl(avatarDataUrl) : null;
 
       const [{ data: existingUsername }, authUsers] = await Promise.all([
@@ -385,13 +368,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         fetchAllAuthUsers(),
       ]);
 
-      if (existingUsername) {
-        sendError(res, 409, 'That username is already taken.');
-        return;
-      }
+      if (existingUsername) return errorResponse(409, 'That username is already taken.');
       if (authUsers.some((u) => (u.email || '').toLowerCase() === email)) {
-        sendError(res, 409, 'An account with this email is already registered.');
-        return;
+        return errorResponse(409, 'An account with this email is already registered.');
       }
 
       const { data: createdAuth, error: createErr } = await admin.auth.admin.createUser({
@@ -405,13 +384,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       });
 
       if (createErr || !createdAuth.user) {
-        sendError(res, 400, createErr?.message || 'Could not create member account.');
-        return;
+        return errorResponse(400, createErr?.message || 'Could not create member account.');
       }
 
       const newUserId = createdAuth.user.id;
 
-      // Update profile fields; fall back if must_change_password column isn't migrated yet
       let profErrMessage: string | null = null;
       const updateWithFlag = await admin
         .from('profiles')
@@ -445,24 +422,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       if (profErrMessage) {
         await admin.auth.admin.deleteUser(newUserId).catch(() => undefined);
-        sendError(res, 500, 'Could not initialize member profile. Account creation was rolled back.');
-        return;
+        return errorResponse(
+          500,
+          'Could not initialize member profile. Account creation was rolled back.'
+        );
       }
 
       if (parsedAvatar) {
         try {
           await uploadAvatarForUser(newUserId, parsedAvatar);
         } catch (avatarErr) {
-          // Roll back Auth + profile cleanly so failed creation leaves zero orphaned accounts
           await admin.auth.admin.deleteUser(newUserId).catch(() => undefined);
-          sendError(
-            res,
+          return errorResponse(
             400,
             avatarErr instanceof Error
               ? avatarErr.message
               : 'Could not upload profile picture. Account creation was rolled back.'
           );
-          return;
         }
       }
 
@@ -475,48 +451,38 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           metadata: { username, role: enforcedRole },
         });
       } catch {
-        // Non-fatal audit log failure.
+        // Non-fatal
       }
 
       const member = await loadMemberSummaryById(newUserId);
-      sendJson(res, 201, { member });
-      return;
+      return jsonResponse({ member }, 201);
     }
 
     if (req.method === 'PATCH') {
-      const body = await readJsonBody<UpdateMemberBody>(req, 3 * 1024 * 1024);
+      const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
       const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
-      if (!userId) {
-        sendError(res, 400, 'Missing userId.');
-        return;
-      }
+      if (!userId) return errorResponse(400, 'Missing userId.');
 
-      const action = body.action || 'update_profile';
+      const action = typeof body.action === 'string' ? body.action : 'update_profile';
 
       if (action === 'reset_password') {
         await enforceAdminRateLimit(caller.id, 'reset_password', 25);
 
         if (userId === caller.id) {
-          sendError(res, 400, 'Use Account Settings to change your own administrator password.');
-          return;
+          return errorResponse(400, 'Use Account Settings to change your own administrator password.');
         }
         const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
         if (!isStrongPassword(newPassword)) {
-          sendError(
-            res,
+          return errorResponse(
             400,
             'New password must be at least 8 characters and include a letter and a number or symbol.'
           );
-          return;
         }
 
         const { error: resetErr } = await admin.auth.admin.updateUserById(userId, {
           password: newPassword,
         });
-        if (resetErr) {
-          sendError(res, 400, resetErr.message || 'Could not reset member password.');
-          return;
-        }
+        if (resetErr) return errorResponse(400, resetErr.message || 'Could not reset member password.');
 
         const requirePasswordChange = body.requirePasswordChange !== false;
         try {
@@ -525,7 +491,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             .update({ must_change_password: requirePasswordChange })
             .eq('id', userId);
         } catch {
-          // Ignore if column not present pre-migration.
+          // Ignore pre-migration
         }
 
         try {
@@ -537,61 +503,55 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             metadata: { requirePasswordChange },
           });
         } catch {
-          // Non-fatal.
+          // Non-fatal
         }
 
         const member = await loadMemberSummaryById(userId);
-        sendJson(res, 200, { member });
-        return;
+        return jsonResponse({ member });
       }
 
       if (action === 'update_avatar') {
-        const parsed = parseAvatarDataUrl(typeof body.avatarDataUrl === 'string' ? body.avatarDataUrl : '');
+        const parsed = parseAvatarDataUrl(
+          typeof body.avatarDataUrl === 'string' ? body.avatarDataUrl : ''
+        );
         await uploadAvatarForUser(userId, parsed);
         const member = await loadMemberSummaryById(userId);
-        sendJson(res, 200, { member });
-        return;
+        return jsonResponse({ member });
       }
 
       if (action === 'remove_avatar') {
         await removeAvatarForUser(userId);
         const member = await loadMemberSummaryById(userId);
-        sendJson(res, 200, { member });
-        return;
+        return jsonResponse({ member });
       }
 
-      // Default: profile access/display name update
       const patch: { display_name?: string; status?: 'active' | 'suspended'; role?: 'admin' | 'member' } =
         {};
 
       if (typeof body.displayName === 'string') {
         const trimmedName = body.displayName.trim();
         if (trimmedName.length < 2 || trimmedName.length > 50) {
-          sendError(res, 400, 'Display name must be between 2 and 50 characters.');
-          return;
+          return errorResponse(400, 'Display name must be between 2 and 50 characters.');
         }
         patch.display_name = trimmedName;
       }
 
       if (body.status === 'active' || body.status === 'suspended') {
         if (userId === caller.id) {
-          sendError(res, 400, 'You cannot suspend your own administrator account.');
-          return;
+          return errorResponse(400, 'You cannot suspend your own administrator account.');
         }
         patch.status = body.status;
       }
 
       if (body.role === 'admin' || body.role === 'member') {
         if (userId === caller.id) {
-          sendError(res, 400, 'You cannot change your own administrator role.');
-          return;
+          return errorResponse(400, 'You cannot change your own administrator role.');
         }
         patch.role = body.role;
       }
 
       if (Object.keys(patch).length === 0) {
-        sendError(res, 400, 'No valid member updates provided.');
-        return;
+        return errorResponse(400, 'No valid member updates provided.');
       }
 
       const { data: updated, error: updErr } = await admin
@@ -602,8 +562,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         .single();
 
       if (updErr || !updated) {
-        sendError(res, 404, updErr?.message || 'Member not found.');
-        return;
+        return errorResponse(404, updErr?.message || 'Member not found.');
       }
 
       try {
@@ -615,20 +574,21 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           metadata: patch,
         });
       } catch {
-        // Non-fatal.
+        // Non-fatal
       }
 
       const member = await loadMemberSummaryById(updated.id);
-      sendJson(res, 200, { member });
-      return;
+      return jsonResponse({ member });
     }
 
-    sendError(res, 405, 'Method not allowed.');
+    return errorResponse(405, 'Method not allowed.');
   } catch (err) {
-    if (err instanceof AvatarValidationError) {
-      sendError(res, err.statusCode, err.message);
-      return;
+    if (err instanceof AccountDeletionHttpError) {
+      return errorResponse(err.statusCode, err.message, err.code);
     }
-    sendError(res, 500, (err as Error).message || 'Member management error.');
+    if (err instanceof AvatarValidationError) {
+      return errorResponse(err.statusCode, err.message);
+    }
+    return errorResponse(500, err instanceof Error ? err.message : 'Member management error.');
   }
-}
+});
