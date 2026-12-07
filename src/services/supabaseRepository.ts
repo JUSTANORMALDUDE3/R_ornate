@@ -16,8 +16,11 @@ import type {
   PostInput,
   PublicProfileData,
   ReportItem,
+  RichTextContentFormat,
+  RichTextDoc,
   VoteValue,
 } from '../types/forum';
+import { sanitizeRichTextDoc } from '../utils/richText';
 
 interface RawProfileRow {
   id: string;
@@ -38,6 +41,8 @@ interface RawPostRow {
   category_id: string;
   title: string;
   content: string;
+  content_format?: RichTextContentFormat | null;
+  content_json?: RichTextDoc | null;
   tags: string[] | null;
   image_url: string | null;
   link_url: string | null;
@@ -293,10 +298,14 @@ async function hydratePosts(rawPosts: RawPostRow[], currentUserId: string): Prom
     const media = mediaByPost.get(row.id) || [];
     const primaryImage = media.find((m) => m.mediaKind === 'image')?.url || null;
 
+    const sanitizedJson = row.content_json ? sanitizeRichTextDoc(row.content_json) : null;
+
     return {
       id: row.id,
       title: row.title,
       content: row.content,
+      contentFormat: row.content_format || (sanitizedJson ? 'rich_json' : 'markdown'),
+      contentJson: sanitizedJson,
       tags: Array.isArray(row.tags) ? row.tags : [],
       imageUrl: row.image_url || primaryImage,
       linkUrl: row.link_url,
@@ -406,7 +415,7 @@ async function hydrateComments(rawComments: RawCommentRow[], currentUserId: stri
 }
 
 const POST_SELECT = `
-  id, author_id, category_id, title, content, tags, image_url, link_url,
+  id, author_id, category_id, title, content, content_format, content_json, tags, image_url, link_url,
   is_pinned, is_locked, status, deleted_at, created_at, updated_at,
   author:profiles!posts_author_id_fkey(id, username, display_name, avatar_url, avatar_color, role, status, bio, created_at),
   category:categories!posts_category_id_fkey(id, name, slug)
@@ -660,6 +669,10 @@ export class SupabaseForumRepository implements ForumRepository {
 
     const title = input.title.trim();
     const content = input.content.trim();
+    const cleanJson = input.contentJson ? sanitizeRichTextDoc(input.contentJson) : null;
+    const contentFormat: RichTextContentFormat = cleanJson
+      ? 'rich_json'
+      : input.contentFormat || 'markdown';
     const tags = Array.isArray(input.tags) ? input.tags.slice(0, 5) : [];
 
     const { data, error } = await client
@@ -669,7 +682,8 @@ export class SupabaseForumRepository implements ForumRepository {
         category_id: input.categoryId,
         title,
         content,
-        content_format: 'markdown',
+        content_format: contentFormat,
+        content_json: cleanJson,
         tags,
         image_url: input.imageUrl?.trim() || null,
         link_url: input.linkUrl?.trim() || null,
@@ -699,12 +713,19 @@ export class SupabaseForumRepository implements ForumRepository {
     const user = await requireActiveSessionUser();
     const client = getSupabaseClient();
 
+    const cleanJson = input.contentJson ? sanitizeRichTextDoc(input.contentJson) : null;
+    const contentFormat: RichTextContentFormat = cleanJson
+      ? 'rich_json'
+      : input.contentFormat || 'markdown';
+
     const { data, error } = await client
       .from('posts')
       .update({
         category_id: input.categoryId,
         title: input.title.trim(),
         content: input.content.trim(),
+        content_format: contentFormat,
+        content_json: cleanJson,
         tags: Array.isArray(input.tags) ? input.tags.slice(0, 5) : [],
         image_url: input.imageUrl?.trim() || null,
         link_url: input.linkUrl?.trim() || null,

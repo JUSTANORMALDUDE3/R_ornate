@@ -40,6 +40,8 @@ export function DraftsModal({
       await forumRepository.updatePost(draft.id, {
         title: draft.title,
         content: draft.content,
+        contentFormat: draft.contentFormat,
+        contentJson: draft.contentJson ?? null,
         categoryId: draft.category.id,
         tags: draft.tags,
         imageUrl: draft.imageUrl,

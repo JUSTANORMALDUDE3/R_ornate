@@ -2,6 +2,25 @@ export type UserRole = 'admin' | 'member';
 export type AccountStatus = 'active' | 'suspended';
 export type VoteValue = -1 | 0 | 1;
 export type FeedSort = 'latest' | 'popular' | 'discussed';
+export type RichTextContentFormat = 'plain' | 'markdown' | 'rich_json';
+
+export interface RichTextMark {
+  type: string;
+  attrs?: Record<string, unknown>;
+}
+
+export interface RichTextNode {
+  type: string;
+  attrs?: Record<string, unknown>;
+  content?: RichTextNode[];
+  marks?: RichTextMark[];
+  text?: string;
+}
+
+export interface RichTextDoc {
+  type: 'doc';
+  content?: RichTextNode[];
+}
 
 export interface AuthUser {
   id: string;
@@ -49,6 +68,8 @@ export interface Post {
   id: string;
   title: string;
   content: string;
+  contentFormat?: RichTextContentFormat;
+  contentJson?: RichTextDoc | null;
   tags: string[];
   imageUrl: string | null;
   linkUrl: string | null;
@@ -221,6 +242,8 @@ export interface AdminOverview {
 export interface PostInput {
   title: string;
   content: string;
+  contentFormat?: RichTextContentFormat;
+  contentJson?: RichTextDoc | null;
   categoryId: string;
   tags: string[];
   imageUrl: string | null;

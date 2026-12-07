@@ -244,8 +244,12 @@ export function PostDetailPage() {
                 {post.title}
               </h1>
 
-              {post.content.trim() && (
-                <RichContent content={post.content} className="mt-4 text-sm sm:text-[15px]" />
+              {(post.contentJson?.content?.length || post.content.trim()) && (
+                <RichContent
+                  content={post.content}
+                  contentJson={post.contentJson}
+                  className="mt-4 text-sm sm:text-[15px]"
+                />
               )}
 
               {post.linkUrl && (

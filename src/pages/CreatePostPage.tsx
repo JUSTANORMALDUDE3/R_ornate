@@ -24,14 +24,18 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { getButtonTapProps, getDropdownVariants } from '../animations';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
-import { RichContent } from '../components/common/RichContent';
-import { ComposerToolbar } from '../components/composer/ComposerToolbar';
 import { DraftsModal } from '../components/composer/DraftsModal';
+import { RichTextEditor } from '../components/composer/RichTextEditor';
 import { useForumMeta } from '../hooks/useForumMeta';
 import { useToast } from '../hooks/useToast';
 import { ApiError } from '../services/apiClient';
 import { forumRepository } from '../services/repository';
-import type { MediaAttachment, Post } from '../types/forum';
+import type { MediaAttachment, Post, RichTextDoc } from '../types/forum';
+import {
+  extractPlainTextFromDoc,
+  hasMeaningfulRichContent,
+  normalizeRichDocBeforeSave,
+} from '../utils/richText';
 
 const MAX_TITLE = 180;
 const MAX_CONTENT = 10000;
@@ -59,6 +63,10 @@ export function CreatePostPage() {
   const [activePostId, setActivePostId] = useState<string | undefined>(id);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
+  const [contentJson, setContentJson] = useState<RichTextDoc | null>(null);
+  const [editorLoadKey, setEditorLoadKey] = useState<string>(() => (id ? `edit:${id}` : 'new'));
+  const [initialEditorJson, setInitialEditorJson] = useState<RichTextDoc | null>(null);
+  const [initialEditorLegacyText, setInitialEditorLegacyText] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [imageUrl, setImageUrl] = useState('');
@@ -82,7 +90,6 @@ export function CreatePostPage() {
   const [uploadedMedia, setUploadedMedia] = useState<MediaAttachment[]>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const [previewMode, setPreviewMode] = useState(false);
 
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [drafts, setDrafts] = useState<Post[]>([]);
@@ -96,7 +103,7 @@ export function CreatePostPage() {
 
   const categoryMenuRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
-  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const editorFocusRef = useRef<(() => void) | null>(null);
   const tagInputRef = useRef<HTMLInputElement>(null);
 
   const currentSnapshot = useMemo(
@@ -104,13 +111,14 @@ export function CreatePostPage() {
       JSON.stringify({
         title: title.trim(),
         content: content.trim(),
+        contentJson: normalizeRichDocBeforeSave(contentJson),
         categoryId,
         tags,
         imageUrl: imageUrl.trim(),
         linkUrl: linkUrl.trim(),
         mediaIds: uploadedMedia.map((m) => m.id),
       }),
-    [title, content, categoryId, tags, imageUrl, linkUrl, uploadedMedia]
+    [title, content, contentJson, categoryId, tags, imageUrl, linkUrl, uploadedMedia]
   );
 
   const hasUnsavedChanges = useMemo(() => {
@@ -119,6 +127,7 @@ export function CreatePostPage() {
       return Boolean(
         title.trim() ||
           content.trim() ||
+          hasMeaningfulRichContent(contentJson, content) ||
           tags.length > 0 ||
           imageUrl.trim() ||
           linkUrl.trim() ||
@@ -126,7 +135,7 @@ export function CreatePostPage() {
       );
     }
     return currentSnapshot !== initialSnapshot;
-  }, [loadingPost, initialSnapshot, currentSnapshot, title, content, tags, imageUrl, linkUrl]);
+  }, [loadingPost, initialSnapshot, currentSnapshot, title, content, contentJson, tags, imageUrl, linkUrl, uploadedMedia.length]);
 
   const loadDrafts = useCallback(async () => {
     setDraftsLoading(true);
@@ -151,10 +160,14 @@ export function CreatePostPage() {
   // Load post when editing
   useEffect(() => {
     if (!id) {
+      setInitialEditorJson(null);
+      setInitialEditorLegacyText('');
+      setEditorLoadKey('new');
       setInitialSnapshot(
         JSON.stringify({
           title: '',
           content: '',
+          contentJson: null,
           categoryId: '',
           tags: [],
           imageUrl: '',
@@ -175,6 +188,10 @@ export function CreatePostPage() {
         const existingVideo = postMedia.find((m) => m.mediaKind === 'video');
         setTitle(post.title);
         setContent(post.content);
+        setContentJson(post.contentJson ?? null);
+        setInitialEditorJson(post.contentJson ?? null);
+        setInitialEditorLegacyText(post.content);
+        setEditorLoadKey(`edit:${post.id}`);
         setCategoryId(post.category.id);
         setTags(post.tags);
         setImageUrl(post.imageUrl || '');
@@ -189,6 +206,7 @@ export function CreatePostPage() {
           JSON.stringify({
             title: post.title.trim(),
             content: post.content.trim(),
+            contentJson: normalizeRichDocBeforeSave(post.contentJson ?? null),
             categoryId: post.category.id,
             tags: post.tags,
             imageUrl: (post.imageUrl || '').trim(),
@@ -221,20 +239,13 @@ export function CreatePostPage() {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  // Auto-resize title & body textareas smoothly
+  // Auto-resize title textarea smoothly
   useEffect(() => {
     const el = titleRef.current;
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   }, [title]);
-
-  useEffect(() => {
-    const el = bodyRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.max(220, el.scrollHeight)}px`;
-  }, [content, previewMode]);
 
   // Revoke object URL on cleanup if local-only fallback preview was used
   useEffect(() => {
@@ -390,7 +401,9 @@ export function CreatePostPage() {
     setFormError('');
 
     const trimmedTitle = title.trim();
-    const trimmedContent = content.trim();
+    const cleanDoc = normalizeRichDocBeforeSave(contentJson);
+    const plainText = cleanDoc ? extractPlainTextFromDoc(cleanDoc) : content.trim();
+    const hasAttachment = Boolean(imageUrl.trim() || videoAttachment || linkUrl.trim());
 
     if (!categoryId) {
       setFormError('Please choose a category before posting.');
@@ -400,8 +413,12 @@ export function CreatePostPage() {
       setFormError('Title must be at least 3 characters.');
       return;
     }
-    if (trimmedContent.length > MAX_CONTENT) {
+    if (plainText.length > MAX_CONTENT) {
       setFormError(`Body text must be ${MAX_CONTENT} characters or fewer.`);
+      return;
+    }
+    if (!isDraft && !hasMeaningfulRichContent(cleanDoc, plainText) && !hasAttachment) {
+      setFormError('Please write some post content or attach an image, video, or link before publishing.');
       return;
     }
 
@@ -409,7 +426,9 @@ export function CreatePostPage() {
     try {
       const payload = {
         title: trimmedTitle,
-        content: trimmedContent,
+        content: plainText,
+        contentFormat: cleanDoc ? ('rich_json' as const) : ('plain' as const),
+        contentJson: cleanDoc,
         categoryId,
         tags,
         imageUrl: imageUrl.trim() ? imageUrl.trim() : null,
@@ -455,6 +474,10 @@ export function CreatePostPage() {
     setActivePostId(draft.id);
     setTitle(draft.title);
     setContent(draft.content);
+    setContentJson(draft.contentJson ?? null);
+    setInitialEditorJson(draft.contentJson ?? null);
+    setInitialEditorLegacyText(draft.content);
+    setEditorLoadKey(`draft:${draft.id}:${Date.now()}`);
     setCategoryId(draft.category.id);
     setTags(draft.tags);
     setImageUrl(draft.imageUrl || '');
@@ -469,6 +492,7 @@ export function CreatePostPage() {
       JSON.stringify({
         title: draft.title.trim(),
         content: draft.content.trim(),
+        contentJson: normalizeRichDocBeforeSave(draft.contentJson ?? null),
         categoryId: draft.category.id,
         tags: draft.tags,
         imageUrl: (draft.imageUrl || '').trim(),
@@ -615,7 +639,7 @@ export function CreatePostPage() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    bodyRef.current?.focus();
+                    editorFocusRef.current?.();
                   }
                 }}
                 placeholder="Title"
@@ -919,39 +943,18 @@ export function CreatePostPage() {
               )}
             </div>
 
-            {/* Minimal Editorial Body Editor + Bottom Formatting Toolbar */}
+            {/* Modern WYSIWYG Rich-Text Body Editor */}
             <div className="pt-1">
-              {previewMode ? (
-                <div className="min-h-[220px] py-2">
-                  {content.trim() ? (
-                    <RichContent content={content} />
-                  ) : (
-                    <p className="text-sm italic text-[var(--th-text-muted)]">
-                      Nothing in the body yet.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <textarea
-                  ref={bodyRef}
-                  rows={8}
-                  maxLength={MAX_CONTENT}
-                  value={content}
-                  onChange={(e) => setContent(e.target.value)}
-                  placeholder="Body text (optional)"
-                  aria-label="Body text"
-                  className="min-h-[220px] w-full resize-none overflow-hidden bg-transparent py-1 text-[15px] leading-relaxed text-[var(--th-text-primary)] placeholder:text-[var(--th-text-muted)] focus:outline-none"
-                />
-              )}
-
-              <ComposerToolbar
-                textareaRef={bodyRef}
-                value={content}
-                onChange={setContent}
-                previewMode={previewMode}
-                onTogglePreview={() => setPreviewMode((prev) => !prev)}
-                charCount={content.length}
+              <RichTextEditor
+                loadKey={editorLoadKey}
+                initialJson={initialEditorJson}
+                initialLegacyText={initialEditorLegacyText}
                 maxChars={MAX_CONTENT}
+                focusFnRef={editorFocusRef}
+                onChange={({ doc, plainText }) => {
+                  setContentJson(doc);
+                  setContent(plainText);
+                }}
               />
             </div>
 

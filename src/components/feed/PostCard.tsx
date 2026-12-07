@@ -24,7 +24,7 @@ import { getButtonTapProps, getDropdownVariants } from '../../animations';
 import { Avatar } from '../common/Avatar';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 import { ReportModal } from '../common/ReportModal';
-import { stripMarkdownPreview } from '../common/RichContent';
+import { RichContent } from '../common/RichContent';
 import { VoteControls } from './VoteControls';
 
 interface PostCardProps {
@@ -314,17 +314,26 @@ export function PostCard({ post, onPostUpdated, onPostDeleted }: PostCardProps) 
         </div>
       </div>
 
-      {/* Title & Preview */}
+      {/* Title & Rich Preview */}
       <Link to={`/post/${post.id}`} className="mt-2.5 block group/link">
         <h3 className="text-base sm:text-lg font-semibold leading-snug text-[var(--th-text-primary)] group-hover/link:text-[var(--th-accent)] transition">
           {post.title}
         </h3>
-        {post.content.trim() && (
-          <p className="mt-1.5 line-clamp-3 whitespace-pre-line text-sm leading-relaxed text-[var(--th-text-secondary)]">
-            {stripMarkdownPreview(post.content)}
-          </p>
-        )}
       </Link>
+
+      {(post.contentJson?.content?.length || post.content.trim()) && (
+        <div
+          onClick={() => navigate(`/post/${post.id}`)}
+          className="mt-2 cursor-pointer text-sm text-[var(--th-text-secondary)]"
+        >
+          <RichContent
+            content={post.content}
+            contentJson={post.contentJson}
+            compact
+            className="text-sm text-[var(--th-text-secondary)]"
+          />
+        </div>
+      )}
 
       {/* Optional External Link */}
       {post.linkUrl && (
